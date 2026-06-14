@@ -233,7 +233,7 @@ async def main() -> None:
     default_profile = "balanced"
     default_strength = 0.75
     default_resize = "fit"
-    valid_schedulers = ["euler", "euler_a", "dpmpp_2m", "unipc"]
+    valid_schedulers = ["ddim", "dpmpp_2m", "dpmpp_sde", "euler", "euler_a", "unipc"]
 
     # --- Loop de generación ---
     while True:
