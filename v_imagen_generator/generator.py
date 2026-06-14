@@ -241,29 +241,37 @@ class DiffusionGenerator:
             is_flux = self.model_manager.current_model_type == "flux"
             seed = self._resolve_seed(request.seed)
             is_img2img = request.reference_image is not None
+            prompt_text = request.prompt
+            negative_text = request.negative_prompt
 
             # ---- Prompt length check (CLIP 77-token limit) ---------
             try:
                 tokenizer = pipeline.tokenizer
-                tokens = tokenizer(request.prompt, truncation=False)["input_ids"]
+                tokens = tokenizer(prompt_text, truncation=False)["input_ids"]
                 actual = len(tokens)
                 max_allowed = getattr(tokenizer, "model_max_length", 77)
                 if actual > max_allowed:
+                    truncated_tokens = tokens[:max_allowed]
+                    prompt_text = tokenizer.decode(
+                        truncated_tokens, skip_special_tokens=True
+                    ).strip()
                     logger.warning(
-                        "Prompt truncado: %d tokens, máximo %d. "
-                        "Usá stop_at_clip_layer=0 y prompts más cortos, "
-                        "o reducí el prompt.",
+                        "Prompt truncado: %d tokens → %d tokens para respetar el límite de CLIP.",
                         actual,
                         max_allowed,
                     )
-                    # Para SDXL, aumentar model_max_length ayuda con el 2do text encoder
-                    if actual <= max_allowed * 2 and hasattr(pipeline, "tokenizer_2"):
-                        pipeline.tokenizer.model_max_length = actual + 1
-                        pipeline.tokenizer_2.model_max_length = actual + 1
-                        logger.info(
-                            "SDXL: model_max_length aumentado a %d para %d tokens",
-                            actual + 1,
-                            actual,
+                if negative_text:
+                    negative_tokens = tokenizer(negative_text, truncation=False)["input_ids"]
+                    negative_actual = len(negative_tokens)
+                    if negative_actual > max_allowed:
+                        truncated_negative_tokens = negative_tokens[:max_allowed]
+                        negative_text = tokenizer.decode(
+                            truncated_negative_tokens, skip_special_tokens=True
+                        ).strip()
+                        logger.warning(
+                            "Prompt negativo truncado: %d tokens → %d tokens para respetar el límite de CLIP.",
+                            negative_actual,
+                            max_allowed,
                         )
             except Exception:
                 pass  # si falla la detección, no bloquear la generación
@@ -300,7 +308,7 @@ class DiffusionGenerator:
                 effective_clip_skip = request.clip_skip
 
             call_kwargs: Dict[str, Any] = {
-                "prompt": request.prompt,
+                "prompt": prompt_text,
                 "num_inference_steps": request.steps,
                 "guidance_scale": request.cfg_scale,
                 "num_images_per_prompt": 1 if is_img2img else request.batch_size,
@@ -317,7 +325,7 @@ class DiffusionGenerator:
                 call_kwargs["height"] = request.height
 
             if not is_flux:
-                call_kwargs["negative_prompt"] = request.negative_prompt
+                call_kwargs["negative_prompt"] = negative_text
 
             # Seed
             if seed is not None and seed >= 0:

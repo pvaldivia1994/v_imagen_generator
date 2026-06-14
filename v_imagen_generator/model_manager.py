@@ -569,6 +569,16 @@ class ModelManager:
         if req_type and req_type != "auto":
             return req_type
 
+        # Common named model families that should be treated as SDXL.
+        hint_sources = [
+            getattr(request, "model", "") or "",
+            os.path.basename(model_path) if model_path else "",
+            model_path or "",
+        ]
+        hint = " ".join(hint_sources).lower()
+        if "illustrious" in hint:
+            return "sdxl"
+
         # Check settings.models entry for the resolved model name
         if request.model and settings and hasattr(settings, "models"):
             entry = settings.models.get(request.model)
@@ -601,6 +611,8 @@ class ModelManager:
 
             # --- Filename heuristic ------------------------------------
             filename = os.path.basename(model_path).lower()
+            if "illustrious" in filename:
+                return "sdxl"
             if "xl" in filename:
                 return "sdxl"
 

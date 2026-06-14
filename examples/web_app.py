@@ -206,7 +206,7 @@ HTML_PAGE = """
       </div>
       <div>
         <label>CFG Scale</label>
-        <input type="number" id="cfg" value="7.0" min="1" max="30" step="0.5">
+        <input type="number" id="cfg" value="6.5" min="1" max="30" step="0.5">
       </div>
       <div>
         <label>Seed</label>
@@ -217,7 +217,7 @@ HTML_PAGE = """
     <div class="flex" style="margin-top:10px">
       <div>
         <label>Resolución</label>
-        <input type="text" id="resolution" value="512x512" placeholder="ancho x alto">
+        <input type="text" id="resolution" value="832x1216" placeholder="ancho x alto">
       </div>
       <div>
         <label>Sampler</label>
@@ -250,7 +250,7 @@ HTML_PAGE = """
         <label>CLIP stop_at_layer</label>
         <select id="clip_skip">
           <option value="0">0 (ninguno)</option>
-          <option value="-1">-1 (última capa)</option>
+          <option value="-1" selected>-1 (última capa)</option>
           <option value="-2">-2 (saltea 1)</option>
           <option value="-3">-3 (saltea 2)</option>
           <option value="-4">-4 (saltea 3)</option>

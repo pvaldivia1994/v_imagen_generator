@@ -116,7 +116,7 @@ class GenerateRequest:
     sampler: str = "euler"
     """Algoritmo de muestreo (euler, euler_a, heun, dpmpp_2m, dpmpp_sde, ddim, unipc)."""
 
-    scheduler: str = "normal"
+    scheduler: str = "euler"
     """Sigma schedule (normal, karras, exponential, beta, sgm_uniform)."""
 
     batch_size: int = 1
