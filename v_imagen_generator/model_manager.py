@@ -1,0 +1,722 @@
+"""ModelManager — singleton pipeline cache with in-place scheduler/LoRA hot-swap.
+
+Manages the lifecycle of Diffusers pipelines.  Scheduler and LoRA changes
+happen **in-place** on the loaded pipeline — only model_path / model_type /
+precision / vram_profile / tiny_vae trigger a full reload.
+"""
+
+from __future__ import annotations
+
+import functools
+import gc
+import json
+import logging
+import os
+import subprocess
+import time
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+import torch
+from diffusers import (
+    AutoencoderTiny,
+    DPMSolverMultistepScheduler,
+    EulerAncestralDiscreteScheduler,
+    EulerDiscreteScheduler,
+    StableDiffusionPipeline,
+    StableDiffusionXLPipeline,
+    UniPCMultistepScheduler,
+)
+
+from v_imagen_generator.request import GenerateRequest, LoraRequest
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Scheduler lookup
+# ---------------------------------------------------------------------------
+
+SCHEDULER_MAP: Dict[str, type] = {
+    "euler": EulerDiscreteScheduler,
+    "euler_a": EulerAncestralDiscreteScheduler,
+    "dpmpp_2m": DPMSolverMultistepScheduler,
+    "unipc": UniPCMultistepScheduler,
+}
+
+# ---------------------------------------------------------------------------
+# Pipeline class per model type
+# ---------------------------------------------------------------------------
+
+PIPELINE_MAP: Dict[str, type] = {
+    "sd15": StableDiffusionPipeline,
+    "sdxl": StableDiffusionXLPipeline,
+}
+
+# ---------------------------------------------------------------------------
+# Tiny VAE repository per model type
+# ---------------------------------------------------------------------------
+
+TINY_VAE_MAP: Dict[str, str] = {
+    "sd15": "madebyollin/taesd",
+    "sdxl": "madebyollin/taesdxl",
+    "flux": "madebyollin/taef1",
+    "sd3": "madebyollin/taesd3",
+}
+
+# ---------------------------------------------------------------------------
+# Pipeline cache key
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PipelineKey:
+    """Immutable key that identifies a cached pipeline configuration.
+
+    Only fields that *require a full pipeline reload* are included.
+    Scheduler and LoRA changes are handled in-place on the existing pipeline.
+    """
+
+    model_path: str
+    model_type: str
+    precision: str
+    vram_profile: str
+    tiny_vae: bool
+    vae_path: str = ""
+
+
+# ---------------------------------------------------------------------------
+# ModelManager singleton
+# ---------------------------------------------------------------------------
+
+
+class ModelManager:
+    """Singleton that caches one Diffusers pipeline and hot-swaps scheduler/LoRA.
+
+    Usage::
+
+        mm = ModelManager(settings)
+        pipe = mm.get_pipeline(request, settings)
+        # Scheduler and LoRA on *request* are applied in-place if the
+        # pipeline is already loaded; otherwise they are applied during load.
+    """
+
+    _instance = None
+    _initialized: bool = False
+
+    def __new__(cls, settings=None) -> "ModelManager":
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+            cls._instance._initialized = False
+        return cls._instance
+
+    def __init__(self, settings=None) -> None:
+        if self._initialized:
+            return
+        self._initialized = True
+        self.settings = settings
+        self.current_key: Optional[PipelineKey] = None
+        self.pipeline = None
+        self._current_scheduler: Optional[str] = None
+        self._current_loras: List[LoraRequest] = []
+        self._current_model_type: Optional[str] = None
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    @property
+    def is_loaded(self) -> bool:
+        """Whether a pipeline is currently cached in memory."""
+        return self.pipeline is not None
+
+    @property
+    def current_model_type(self) -> Optional[str]:
+        """Model type of the currently loaded pipeline (e.g. ``"sdxl"``)."""
+        return self._current_model_type
+
+    def get_pipeline(
+        self,
+        request: GenerateRequest,
+        settings: Any,
+    ):
+        """Return a pipeline for *request*, loading or reusing as needed.
+
+        Full reload happens only when *model_path*, *model_type*,
+        *precision*, *vram_profile*, or *tiny_vae* change.
+        Scheduler and LoRA differences are handled via in-place hot-swap.
+        """
+        model_path = self._resolve_model_path(request, settings)
+        model_type = self._resolve_model_type(request, model_path, settings)
+        precision = settings.torch_dtype
+        vram_profile = request.vram_profile
+        tiny_vae = getattr(request, "tiny_vae", False)
+        vae_path = request.vae_path or ""
+
+        key = PipelineKey(
+            model_path=model_path,
+            model_type=model_type,
+            precision=precision,
+            vram_profile=vram_profile,
+            tiny_vae=tiny_vae,
+            vae_path=vae_path,
+        )
+
+        needs_reload = self.pipeline is None or self.current_key != key
+
+        if needs_reload:
+            self._unload()
+            self.pipeline = self._load(
+                model_path=model_path,
+                model_type=model_type,
+                precision=precision,
+                vram_profile=vram_profile,
+                tiny_vae=tiny_vae,
+                vae_path=vae_path,
+                scheduler_name=request.scheduler,
+                loras=request.loras or [],
+            )
+            self.current_key = key
+            self._current_model_type = model_type
+            self._current_scheduler = request.scheduler
+            self._current_loras = list(request.loras) if request.loras else []
+        else:
+            # --- In-place hot-swaps ---------------------------------
+            if request.scheduler != self._current_scheduler:
+                self._apply_scheduler(self.pipeline, request.scheduler)
+                self._current_scheduler = request.scheduler
+
+            incoming_loras = list(request.loras) if request.loras else []
+            if incoming_loras != self._current_loras:
+                self._apply_loras(self.pipeline, incoming_loras)
+                self._current_loras = incoming_loras
+
+        return self.pipeline
+
+    def unload_current(self) -> None:
+        """Unload the current pipeline and release GPU memory."""
+        self._unload()
+
+    def get_current_info(self) -> Dict[str, Any]:
+        """Return metadata about the currently loaded pipeline."""
+        if self.pipeline is None:
+            return {"loaded": False}
+        return {
+            "loaded": True,
+            "model_path": self.current_key.model_path if self.current_key else None,
+            "model_type": self._current_model_type,
+            "scheduler": self._current_scheduler,
+            "loras": [{"path": l.path, "weight": l.weight} for l in self._current_loras],
+        }
+
+    # ------------------------------------------------------------------
+    # Internal: CUDA detection (dual method like v_llama)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    @functools.lru_cache(maxsize=1)
+    def _detect_cuda() -> dict:
+        """Detect CUDA availability via nvidia-smi (OS) and torch (Python).
+
+        Returns a dict::
+            {"available": bool, "gpu_name": str, "vram_total_gb": float,
+             "torch_cuda": bool, "nvidia_smi": bool}
+        """
+        info: dict = {
+            "available": False,
+            "gpu_name": "No GPU detected",
+            "vram_total_gb": 0.0,
+            "torch_cuda": False,
+            "nvidia_smi": False,
+        }
+
+        # --- nvidia-smi (OS-level check) --------------------------------
+        try:
+            result = subprocess.run(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=name,memory.total",
+                    "--format=csv,noheader,nounits",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=True,
+                timeout=10,
+            )
+            lines = result.stdout.strip().split("\n")
+            if lines and lines[0]:
+                parts = [p.strip() for p in lines[0].split(",")]
+                if len(parts) >= 2:
+                    info["nvidia_smi"] = True
+                    info["gpu_name"] = parts[0]
+                    info["vram_total_gb"] = round(float(parts[1]) / 1024, 2)
+                    info["available"] = True
+        except Exception:
+            pass
+
+        # --- torch.cuda.is_available() (Python-level) --------------------
+        try:
+            if torch.cuda.is_available():
+                info["torch_cuda"] = True
+                info["available"] = True
+                if not info["nvidia_smi"]:
+                    info["gpu_name"] = torch.cuda.get_device_name(0)
+                    try:
+                        free, total = torch.cuda.mem_get_info(0)
+                        if total:
+                            info["vram_total_gb"] = round(total / (1024**3), 2)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        return info
+
+    @staticmethod
+    def _check_cuda_or_warn() -> bool:
+        """Check CUDA and warn if the user has hardware but CPU-only torch.
+
+        Returns ``True`` if CUDA is usable, ``False`` otherwise.
+        """
+        cuda = ModelManager._detect_cuda()
+
+        if cuda["available"] and cuda["torch_cuda"]:
+            return True  # all good
+
+        if cuda["available"] and not cuda["torch_cuda"]:
+            logger.warning(
+                "╔══════════════════════════════════════════════════════════════╗\n"
+                "║  NVIDIA GPU detectada: %s (%s GB VRAM)              ║\n"
+                "║  pero PyTorch NO ve CUDA.                                     ║\n"
+                "║                                                              ║\n"
+                "║  Instalaste PyTorch sin CUDA. Reinstalalo con:                ║\n"
+                "║                                                              ║\n"
+                "║    pip install torch==2.5.1+cu124                             ║\n"
+                "║    --index-url https://download.pytorch.org/whl/cu124         ║\n"
+                "║                                                              ║\n"
+                "║  Tu versión actual: %s (tag: %s)              ║\n"
+                "╚══════════════════════════════════════════════════════════════╝",
+                cuda["gpu_name"],
+                cuda["vram_total_gb"],
+                torch.__version__,
+                getattr(torch, "_64", ""),
+            )
+            return False
+
+        logger.warning("CUDA not available — falling back to CPU (very slow)")
+        return False
+
+    # ------------------------------------------------------------------
+    # Internal: pipeline loading
+    # ------------------------------------------------------------------
+
+    def _load(
+        self,
+        model_path: str,
+        model_type: str,
+        precision: str,
+        vram_profile: str,
+        tiny_vae: bool,
+        vae_path: str,
+        scheduler_name: str,
+        loras: List[LoraRequest],
+    ):
+        """Load a new pipeline from *model_path*.
+
+        Handles both single-file (``.safetensors`` / ``.ckpt``) and
+        Diffusers directory loading, applies VRAM optimisations, scheduler,
+        and LoRA adapters.
+        """
+        t0 = time.time()
+
+        # --- Symlink workaround for Windows -------------------------
+        # huggingface_hub tries to create symlinks when caching downloads.
+        # On Windows without Developer Mode / Admin, this crashes with
+        # WinError 1314.  Setting this env var forces copies instead.
+        os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"
+
+        is_single = os.path.isfile(model_path) and model_path.lower().endswith(
+            (".safetensors", ".ckpt")
+        )
+
+        # --- torch dtype -------------------------------------------
+        if precision == "fp16":
+            torch_dtype = torch.float16
+        elif precision == "bf16":
+            torch_dtype = torch.bfloat16
+        else:
+            torch_dtype = torch.float32
+
+        if not self._check_cuda_or_warn():
+            torch_dtype = torch.float32
+
+        # --- Pipeline class -----------------------------------------
+        pipe_cls = PIPELINE_MAP.get(model_type)
+        if pipe_cls is None:
+            raise ValueError(
+                f"Unsupported model type: {model_type!r}. "
+                f"Supported: {list(PIPELINE_MAP)}"
+            )
+
+        logger.info(
+            "Loading %s from %s (dtype=%s)", model_type, model_path, torch_dtype
+        )
+
+        # --- Load ---------------------------------------------------
+        try:
+            if is_single:
+                if model_type not in ("sd15", "sdxl"):
+                    raise ValueError(
+                        f"Single-file loading is not supported for {model_type}. "
+                        "Use a Diffusers directory instead."
+                    )
+                pipe = pipe_cls.from_single_file(
+                    model_path,
+                    torch_dtype=torch_dtype,
+                    safety_checker=None,
+                )
+            else:
+                pipe = pipe_cls.from_pretrained(
+                    model_path,
+                    torch_dtype=torch_dtype,
+                    safety_checker=None,
+                )
+        except OSError as exc:
+            if "symlink" in str(exc).lower() or "1314" in str(exc):
+                raise RuntimeError(
+                    f"Failed to load model from {model_path}: Windows symlink error.\n\n"
+                    "  huggingface_hub necesita crear symlinks para cachear descargas.\n"
+                    "  En Windows necesitás:\n\n"
+                    "    Opción 1: Ejecutar como Administrador\n"
+                    "    Opción 2: Activar Developer Mode en Windows\n"
+                    "               (Configuración → Privacidad y seguridad → Para desarrolladores)\n"
+                    "    Opción 3: Setear variable de entorno (ya lo hicimos por vos):\n"
+                    "               $env:HF_HUB_DISABLE_SYMLINKS = '1'\n\n"
+                    f"  Error original: {exc}"
+                ) from exc
+            raise RuntimeError(
+                f"Failed to load model from {model_path}: {exc}"
+            ) from exc
+        except Exception as exc:
+            raise RuntimeError(
+                f"Failed to load model from {model_path}: {exc}"
+            ) from exc
+
+        # --- Tiny VAE -----------------------------------------------
+        if tiny_vae:
+            tiny_repo = TINY_VAE_MAP.get(model_type)
+            if tiny_repo:
+                try:
+                    pipe.vae = AutoencoderTiny.from_pretrained(
+                        tiny_repo, torch_dtype=torch_dtype
+                    )
+                    logger.info("Tiny VAE loaded: %s", tiny_repo)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to load Tiny VAE %s: %s", tiny_repo, exc
+                    )
+
+        # --- External VAE (overrides Tiny VAE if both set) ----------
+        if vae_path and os.path.isfile(vae_path):
+            try:
+                from diffusers import AutoencoderKL
+                pipe.vae = AutoencoderKL.from_single_file(
+                    vae_path, torch_dtype=torch_dtype
+                )
+                logger.info("External VAE loaded: %s", vae_path)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to load external VAE %s: %s", vae_path, exc
+                )
+                    logger.info("Tiny VAE loaded: %s", tiny_repo)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to load Tiny VAE %s: %s", tiny_repo, exc
+                    )
+
+        # --- VRAM profile -------------------------------------------
+        if vram_profile in ("balanced", "low"):
+            pipe.enable_attention_slicing()
+            # enable_vae_slicing() deprecated since diffusers 0.30 → use vae.enable_slicing()
+            try:
+                pipe.vae.enable_slicing()
+            except AttributeError:
+                pipe.enable_vae_slicing()  # fallback for older diffusers
+
+        if torch.cuda.is_available():
+            if vram_profile == "fast":
+                # Everything on GPU, no offload
+                pipe.to("cuda")
+                # Extra CUDA speed tweaks
+                if precision == "fp16":
+                    if hasattr(torch.backends.cuda, "matmul") and hasattr(
+                        torch.backends.cuda.matmul, "allow_fp16_accumulation"
+                    ):
+                        torch.backends.cuda.matmul.allow_fp16_accumulation = True
+                        logger.info("CUDA: fp16 accumulation enabled (fast profile)")
+                    else:
+                        logger.info(
+                            "CUDA: fp16 accumulation not available in torch %s",
+                            torch.__version__,
+                        )
+                torch.set_float32_matmul_precision("high")
+                logger.info("CUDA: float32 matmul precision = high (fast profile)")
+            elif vram_profile == "low":
+                pipe.enable_model_cpu_offload()
+            else:  # balanced
+                # Slicing enabled + move to GPU (no offload)
+                pipe.to("cuda")
+
+        # --- Scheduler (skip for FLUX) ------------------------------
+        if model_type != "flux":
+            self._apply_scheduler(pipe, scheduler_name)
+
+        # --- LoRAs --------------------------------------------------
+        self._apply_loras(pipe, loras)
+
+        elapsed = time.time() - t0
+        logger.info("Model loaded in %.2fs", elapsed)
+
+        if torch.cuda.is_available():
+            allocated = torch.cuda.memory_allocated() / 1024**3
+            total = torch.cuda.get_device_properties(0).total_memory / 1024**3
+            logger.info("VRAM: %.2fGB / %.2fGB", allocated, total)
+
+        return pipe
+
+    # ------------------------------------------------------------------
+    # Internal: model path / type resolution
+    # ------------------------------------------------------------------
+
+    def _resolve_model_path(
+        self, request: GenerateRequest, settings: Any
+    ) -> str:
+        """Resolve effective model path by precedence.
+
+        Precedence: ``request.model_path`` > ``request.model`` (settings lookup)
+        > ``settings.default_model``.
+
+        If the resolved path is a directory and ``settings.default_model``
+        names a ``.safetensors`` file inside it, the combined path is used.
+        """
+        # Lazy import to avoid circular dependency at module level.
+        from v_imagen_generator.config import ConfigLoader  # fmt: skip
+
+        resolved = ConfigLoader.resolve_model_path(
+            settings,
+            model_name=request.model,
+            model_path=request.model_path,
+        )
+        if resolved is None:
+            raise ValueError(
+                "Could not resolve model path. "
+                "Provide model_path, a valid model name, or set default_model in settings."
+            )
+
+        # Resolve dir + default_model.safetensors
+        if settings and hasattr(settings, "default_model"):
+            default = getattr(settings, "default_model", None)
+            if default and os.path.isdir(resolved):
+                combined = os.path.join(resolved, default)
+                if os.path.isfile(combined):
+                    logger.info(
+                        "Resolved directory + default_model → %s", combined
+                    )
+                    return combined
+
+        return resolved
+
+    def _resolve_model_type(
+        self,
+        request: GenerateRequest,
+        model_path: str,
+        settings: Any,
+    ) -> str:
+        """Determine model type from request, settings, or auto-detection."""
+        # Check request-level model_type override
+        req_type = getattr(request, "model_type", "auto")
+        if req_type and req_type != "auto":
+            return req_type
+
+        # Check settings.models entry for the resolved model name
+        if request.model and settings and hasattr(settings, "models"):
+            entry = settings.models.get(request.model)
+            if isinstance(entry, dict) and "type" in entry:
+                return entry["type"]
+
+        # Auto-detect
+        return self._detect_type(model_path)
+
+    # ------------------------------------------------------------------
+    # Internal: model type auto-detection
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _detect_type(model_path: str) -> str:
+        """Auto-detect model type from filesystem metadata.
+
+        Priority:
+        1. ``model_index.json`` (diffusers directories)
+        2. safetensors header metadata / tensor names (single files)
+        3. filename heuristics (``\"xl\"`` in name)
+        4. file size (SDXL > 4 GB)
+        """
+        if not os.path.isdir(model_path):
+            # --- Single file: read safetensors header ------------------
+            if model_path.lower().endswith(".safetensors"):
+                detected = ModelManager._detect_from_safetensors(model_path)
+                if detected:
+                    return detected
+
+            # --- Filename heuristic ------------------------------------
+            filename = os.path.basename(model_path).lower()
+            if "xl" in filename:
+                return "sdxl"
+
+            # --- File size fallback ------------------------------------
+            try:
+                size_gb = os.path.getsize(model_path) / (1024**3)
+                if size_gb > 4.0:
+                    logger.info(
+                        "Detected sdxl by file size (%.1f GB > 4 GB)", size_gb
+                    )
+                    return "sdxl"
+            except OSError:
+                pass
+            return "sd15"
+
+        # --- model_index.json (diffusers directory) --------------------
+        index_path = os.path.join(model_path, "model_index.json")
+        if os.path.isfile(index_path):
+            try:
+                with open(index_path, "r") as f:
+                    index_data = json.load(f)
+                raw = json.dumps(index_data)
+                if "FluxPipeline" in raw:
+                    return "flux"
+                if "StableDiffusionXLPipeline" in raw:
+                    return "sdxl"
+                if "StableDiffusion3Pipeline" in raw:
+                    return "sd3"
+            except Exception:
+                pass
+
+        # --- Directory structure fallback ---------------------------
+        has_unet = os.path.isdir(os.path.join(model_path, "unet"))
+        has_transformer = os.path.isdir(os.path.join(model_path, "transformer"))
+
+        if has_transformer:
+            return "flux"
+        if has_unet and os.path.isdir(os.path.join(model_path, "text_encoder_2")):
+            return "sdxl"
+        if has_unet:
+            return "sd15"
+
+        return "sd15"
+
+    @staticmethod
+    def _detect_from_safetensors(model_path: str) -> Optional[str]:
+        """Read safetensors file header to determine model architecture.
+
+        Checks:
+        - ``__metadata__`` for architecture tags
+        - Tensor key prefixes: ``conditioner.*`` → sdxl, ``cond_stage_model.*`` → sd15
+        """
+        try:
+            with open(model_path, "rb") as f:
+                header_len = int.from_bytes(f.read(8), "little")
+                if header_len <= 0 or header_len > 50 * 1024 * 1024:
+                    return None
+                header_bytes = f.read(header_len)
+                header = json.loads(header_bytes)
+
+            # --- Check __metadata__ ------------------------------------
+            meta = header.get("__metadata__", {})
+            arch = (meta.get("modelspec.architecture") or "").lower()
+            if "xl" in arch:
+                return "sdxl"
+            if "sd1" in arch or "sd15" in arch:
+                return "sd15"
+
+            # --- Check tensor key prefixes -------------------------------
+            # SDXL has `conditioner.embedders.N.*` tensors
+            # SD15 has `cond_stage_model.transformer.*` tensors
+            has_conditioner = any(k.startswith("conditioner.") for k in header if k != "__metadata__")
+            has_cond_stage = any(k.startswith("cond_stage_model.") for k in header if k != "__metadata__")
+
+            if has_conditioner and not has_cond_stage:
+                logger.info("Detected sdxl by tensor prefix (conditioner.*)")
+                return "sdxl"
+            if has_cond_stage and not has_conditioner:
+                logger.info("Detected sd15 by tensor prefix (cond_stage_model.*)")
+                return "sd15"
+
+            # Ambiguous — let caller fall through to other heuristics
+            return None
+
+        except Exception:
+            logger.debug("Could not read safetensors header from %s", model_path)
+            return None
+
+    # ------------------------------------------------------------------
+    # Internal: in-place hot-swaps
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _apply_scheduler(pipeline, scheduler_name: str) -> None:
+        """Swap the scheduler on *pipeline* in-place.
+
+        FLUX pipelines are skipped because they require
+        ``FlowMatchEulerDiscreteScheduler``.
+        """
+        sched_cls = SCHEDULER_MAP.get(scheduler_name)
+        if sched_cls is None:
+            logger.warning(
+                "Unknown scheduler %r, falling back to Euler", scheduler_name
+            )
+            sched_cls = EulerDiscreteScheduler
+        pipeline.scheduler = sched_cls.from_config(pipeline.scheduler.config)
+        logger.debug("Scheduler hot-swapped to %s", scheduler_name)
+
+    @staticmethod
+    def _apply_loras(pipeline, loras: List[LoraRequest]) -> None:
+        """Apply (or clear) LoRA adapters on *pipeline* in-place.
+
+        Always calls ``unload_lora_weights()`` first to prevent adapter
+        accumulation, then loads the new set.
+        """
+        pipeline.unload_lora_weights()
+        if not loras:
+            logger.debug("LoRA adapters cleared")
+            return
+
+        adapter_names: List[str] = []
+        for idx, lora in enumerate(loras):
+            adapter_name = lora.adapter_name or f"lora_{idx}"
+            if not os.path.isfile(lora.path):
+                raise FileNotFoundError(f"LoRA file not found: {lora.path}")
+            pipeline.load_lora_weights(lora.path, adapter_name=adapter_name)
+            adapter_names.append(adapter_name)
+
+        weights = [lora.weight for lora in loras]
+        pipeline.set_adapters(adapter_names, adapter_weights=weights)
+        logger.debug("LoRA adapters applied: %s", list(zip(adapter_names, weights)))
+
+    # ------------------------------------------------------------------
+    # Internal: cleanup
+    # ------------------------------------------------------------------
+
+    def _unload(self) -> None:
+        """Release the current pipeline and clear GPU memory."""
+        if self.pipeline is not None:
+            del self.pipeline
+            self.pipeline = None
+        self.current_key = None
+        self._current_scheduler = None
+        self._current_loras = []
+        self._current_model_type = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.synchronize()
+            logger.debug("GPU memory cleared")
