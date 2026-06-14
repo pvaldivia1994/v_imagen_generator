@@ -289,31 +289,39 @@ HTML_PAGE = """
 const API = "";
 
 async function loadOptions() {
-  const [ckpts, vaes, loras] = await Promise.all([
-    fetch(API+"/api/checkpoints").then(r=>r.json()),
-    fetch(API+"/api/vaes").then(r=>r.json()),
-    fetch(API+"/api/loras").then(r=>r.json()),
-  ]);
-  const sel = id => document.getElementById(id);
-  const opt = (list, selEl, valKey="name", labelKey="name", sizeKey=null) => {
-    selEl.innerHTML = "";
-    if (selEl.id !== "checkpoint") {
+  try {
+    const [ckpts, vaes, loras] = await Promise.all([
+      fetch(API+"/api/checkpoints").then(r=>{ if(!r.ok) throw new Error("checkpoints: "+r.status); return r.json(); }),
+      fetch(API+"/api/vaes").then(r=>{ if(!r.ok) throw new Error("vaes: "+r.status); return r.json(); }),
+      fetch(API+"/api/loras").then(r=>{ if(!r.ok) throw new Error("loras: "+r.status); return r.json(); }),
+    ]);
+    const sel = id => document.getElementById(id);
+    const fill = (list, selEl, label) => {
+      selEl.innerHTML = "";
       const o = document.createElement("option");
-      o.value = ""; o.text = "— " + (selEl.id.includes("lora") ? "ninguna" : "ninguno") + " —";
+      o.value = ""; o.text = "— " + label + " —";
       selEl.appendChild(o);
+      list.forEach(item => {
+        const o = document.createElement("option");
+        o.value = item.path;
+        o.text = item.name + (item.size_gb ? ` (${item.size_gb}GB)` : "");
+        selEl.appendChild(o);
+      });
+    };
+    if (ckpts.length === 0) {
+      sel("checkpoint").innerHTML = "<option>No hay checkpoints</option>";
+    } else {
+      fill(ckpts, sel("checkpoint"), "ninguno —");
+      sel("checkpoint").selectedIndex = -1;
     }
-    list.forEach(item => {
-      const o = document.createElement("option");
-      o.value = item.path;
-      o.text = item.name + (item.size_gb ? ` (${item.size_gb}GB)` : "");
-      selEl.appendChild(o);
-    });
-  };
-  opt(ckpts, sel("checkpoint"));
-  opt(vaes, sel("vae"));
-  opt(loras, sel("lora1"));
-  opt(loras, sel("lora2"));
-  loadGallery();
+    fill(vaes, sel("vae"), "ninguno");
+    fill(loras, sel("lora1"), "ninguna");
+    fill(loras, sel("lora2"), "ninguna");
+    loadGallery();
+  } catch(e) {
+    document.getElementById("error").textContent = "❌ Error al cargar opciones: " + e.message;
+    document.getElementById("error").style.display = "block";
+  }
 }
 
 async function loadGallery() {
