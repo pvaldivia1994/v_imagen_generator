@@ -248,6 +248,7 @@ HTML_PAGE = """
       <div>
         <label>CLIP stop_at_layer</label>
         <select id="clip_skip">
+          <option value="0">0 (ninguno)</option>
           <option value="-1">-1 (última capa)</option>
           <option value="-2">-2 (saltea 1)</option>
           <option value="-3">-3 (saltea 2)</option>
@@ -510,7 +511,7 @@ async def generate(request: Request):
         sampler=data.get("sampler", "euler"),
         scheduler=data.get("scheduler", "normal"),
         clip_skip=0,
-        stop_at_clip_layer=data.get("stop_at_clip_layer", -1),
+        stop_at_clip_layer=data.get("stop_at_clip_layer", 0),
         vram_profile=data.get("vram", "balanced"),
         batch_size=batch,
         save_metadata=True,

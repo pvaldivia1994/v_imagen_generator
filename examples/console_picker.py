@@ -241,7 +241,7 @@ async def main() -> None:
     default_height = 512
     default_sched = "normal"
     default_sampler = "euler"
-    default_clip_skip = -1
+    default_clip_skip = 0
     default_batch = 1
     default_profile = "balanced"
     default_strength = 0.75
@@ -336,14 +336,14 @@ async def main() -> None:
             sched = input(f"  Schedule inválido. Elegí entre {valid_schedules}: ").strip() or default_sched
         default_sched = sched
 
-        clip_str = input(f"  CLIP stop_at_layer (-1=última, -2=saltea 1... -24=primera, default {default_clip_skip}): ").strip()
+        clip_str = input(f"  CLIP stop_at_layer (0=ninguno, -1=última, -2=saltea 1... -24=primera, default {default_clip_skip}): ").strip()
         if clip_str:
             try:
                 val = int(clip_str)
-                if -24 <= val <= -1:
+                if val == 0 or (-24 <= val <= -1):
                     default_clip_skip = val
                 else:
-                    print("  El valor debe estar entre -24 y -1.")
+                    print("  El valor debe ser 0, o entre -24 y -1.")
             except ValueError:
                 pass
 

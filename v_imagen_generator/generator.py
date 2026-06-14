@@ -266,9 +266,11 @@ class DiffusionGenerator:
                     return
 
             # Build pipeline kwargs
-            # clip_skip: stop_at_clip_layer tiene prioridad (ComfyUI-style)
-            effective_clip_skip = max(1, -request.stop_at_clip_layer)
-            if request.clip_skip > 0:
+            # clip_skip opcional: stop_at_clip_layer tiene prioridad (ComfyUI-style)
+            effective_clip_skip = 0
+            if request.stop_at_clip_layer != 0:
+                effective_clip_skip = max(1, -request.stop_at_clip_layer)
+            elif request.clip_skip > 0:
                 effective_clip_skip = request.clip_skip
 
             call_kwargs: Dict[str, Any] = {
@@ -276,8 +278,9 @@ class DiffusionGenerator:
                 "num_inference_steps": request.steps,
                 "guidance_scale": request.cfg_scale,
                 "num_images_per_prompt": 1 if is_img2img else request.batch_size,
-                "clip_skip": effective_clip_skip,
             }
+            if effective_clip_skip > 0:
+                call_kwargs["clip_skip"] = effective_clip_skip
 
             if is_img2img:
                 call_kwargs["image"] = reference_pil

@@ -152,10 +152,10 @@ class GenerateRequest:
     """Optional token for cooperative cancellation."""
 
     clip_skip: int = 0
-    """Saltar N capas finales del text encoder CLIP (0 = usar stop_at_clip_layer)."""
+    """Saltar N capas finales del text encoder CLIP (0 = desactivado)."""
 
-    stop_at_clip_layer: int = -1
-    """ComfyUI-style: -1 = última capa, -2 = saltea 1, ... -24 = primera capa."""
+    stop_at_clip_layer: int = 0
+    """ComfyUI-style: 0=desactivado, -1=última capa, -2=saltea 1, ... -24=primera capa."""
 
     def __post_init__(self) -> None:
         """Validate fields after construction."""
@@ -170,9 +170,10 @@ class GenerateRequest:
                 f"resize_mode must be one of fit, crop, stretch, none, got {self.resize_mode!r}"
             )
 
-        if self.stop_at_clip_layer < -24 or self.stop_at_clip_layer > -1:
+        if self.stop_at_clip_layer != 0 and (self.stop_at_clip_layer < -24 or self.stop_at_clip_layer > -1):
             raise ValueError(
-                f"stop_at_clip_layer must be between -24 and -1, got {self.stop_at_clip_layer}"
+                f"stop_at_clip_layer must be 0 (disabled), or between -24 and -1, "
+                f"got {self.stop_at_clip_layer}"
             )
 
         if self.batch_size > 1:
