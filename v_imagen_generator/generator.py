@@ -242,6 +242,32 @@ class DiffusionGenerator:
             seed = self._resolve_seed(request.seed)
             is_img2img = request.reference_image is not None
 
+            # ---- Prompt length check (CLIP 77-token limit) ---------
+            try:
+                tokenizer = pipeline.tokenizer
+                tokens = tokenizer(request.prompt, truncation=False)["input_ids"]
+                actual = len(tokens)
+                max_allowed = getattr(tokenizer, "model_max_length", 77)
+                if actual > max_allowed:
+                    logger.warning(
+                        "Prompt truncado: %d tokens, máximo %d. "
+                        "Usá stop_at_clip_layer=0 y prompts más cortos, "
+                        "o reducí el prompt.",
+                        actual,
+                        max_allowed,
+                    )
+                    # Para SDXL, aumentar model_max_length ayuda con el 2do text encoder
+                    if actual <= max_allowed * 2 and hasattr(pipeline, "tokenizer_2"):
+                        pipeline.tokenizer.model_max_length = actual + 1
+                        pipeline.tokenizer_2.model_max_length = actual + 1
+                        logger.info(
+                            "SDXL: model_max_length aumentado a %d para %d tokens",
+                            actual + 1,
+                            actual,
+                        )
+            except Exception:
+                pass  # si falla la detección, no bloquear la generación
+
             # ---- Reference image (img2img) -------------------------
             reference_pil: Optional[Image.Image] = None
             reference_hash: Optional[str] = None
