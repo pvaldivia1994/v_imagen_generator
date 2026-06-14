@@ -311,8 +311,13 @@ async function loadOptions() {
     if (ckpts.length === 0) {
       sel("checkpoint").innerHTML = "<option>No hay checkpoints</option>";
     } else {
-      fill(ckpts, sel("checkpoint"), "ninguno —");
-      sel("checkpoint").selectedIndex = -1;
+      sel("checkpoint").innerHTML = "";
+      ckpts.forEach(item => {
+        const o = document.createElement("option");
+        o.value = item.path;
+        o.text = item.name + (item.size_gb ? " (" + item.size_gb + "GB)" : "");
+        sel("checkpoint").appendChild(o);
+      });
     }
     fill(vaes, sel("vae"), "ninguno");
     fill(loras, sel("lora1"), "ninguna");
@@ -405,7 +410,7 @@ document.getElementById("genForm").addEventListener("submit", async (e) => {
           const imgs = info.images || [];
           if (imgs.length > 0) {
             const imgPath = imgs[0].path;
-            const filename = imgPath.split("/").pop().split("\\").pop();
+            const filename = imgPath.split("/").pop().split("\\\\").pop();
             sel("resultImg").src = API+"/output/" + filename;
             sel("resultInfo").innerHTML =
               `Seed: ${imgs[0].seed} | ${imgs[0].width}x${imgs[0].height} | ` +
