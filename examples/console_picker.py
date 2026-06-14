@@ -237,6 +237,8 @@ async def main() -> None:
     # --- Default params (se mantienen entre generaciones) ---
     default_steps = 20
     default_cfg = 7.0
+    default_width = 512
+    default_height = 512
     default_sched = "euler"
     default_clip_skip = 1
     default_karras = False
@@ -299,6 +301,29 @@ async def main() -> None:
                 break
             except ValueError:
                 print("  Ingresá un número (ej: 7.0).")
+
+        while True:
+            w_str = input(f"  Resolución (default {default_width}x{default_height}): ").strip()
+            if not w_str:
+                break
+            parts = w_str.lower().replace("×", "x").split("x")
+            if len(parts) == 2:
+                try:
+                    default_width = max(64, int(parts[0]))
+                    default_height = max(64, int(parts[1]))
+                    break
+                except ValueError:
+                    print("  Formato inválido. Usá ancho x alto ej: 1024x1024")
+            elif len(parts) == 1:
+                try:
+                    v = max(64, int(parts[0]))
+                    default_width = v
+                    default_height = v
+                    break
+                except ValueError:
+                    print("  Ingresá un número.")
+            else:
+                print("  Formato inválido. Usá ancho x alto ej: 1024x1024")
 
         sched = input(f"  Scheduler {valid_schedulers} (default {default_sched}): ").strip() or default_sched
         while sched not in valid_schedulers:
@@ -367,8 +392,8 @@ async def main() -> None:
             resize_mode=default_resize if ref_image else "fit",
             output_dir=str(output_dir),
             filename_prefix=guid,
-            width=512,
-            height=512,
+            width=default_width,
+            height=default_height,
             steps=default_steps,
             cfg_scale=default_cfg,
             seed=-1,
