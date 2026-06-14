@@ -271,6 +271,7 @@ class DiffusionGenerator:
                 "num_inference_steps": request.steps,
                 "guidance_scale": request.cfg_scale,
                 "num_images_per_prompt": 1 if is_img2img else request.batch_size,
+                "clip_skip": request.clip_skip,
             }
 
             if is_img2img:

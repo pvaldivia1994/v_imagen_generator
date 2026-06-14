@@ -116,6 +116,10 @@ class GenerateRequest:
     scheduler: str = "euler"
     """Scheduler name (e.g. ``"euler"``, ``"euler_a"``, ``"dpmpp_2m"``)."""
 
+    clip_skip: int = 1
+    """Saltar N capas finales del text encoder CLIP.
+    1 = última capa (default), 2 = saltea última, útil en SD 1.5."""
+
     use_karras: bool = False
     """Usar schedule Karras (mejores resultados con pasos bajos)."""
 

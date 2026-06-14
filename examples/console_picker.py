@@ -238,6 +238,7 @@ async def main() -> None:
     default_steps = 20
     default_cfg = 7.0
     default_sched = "euler"
+    default_clip_skip = 1
     default_karras = False
     default_batch = 1
     default_profile = "balanced"
@@ -311,6 +312,13 @@ async def main() -> None:
             default_karras = False
         # si está vacío y es la primera vez, queda False; si ya estaba True, se mantiene
 
+        clip_str = input(f"  CLIP skip (1=última capa, 2=saltea última, default {default_clip_skip}): ").strip()
+        if clip_str:
+            try:
+                default_clip_skip = max(1, int(clip_str))
+            except ValueError:
+                pass
+
         # --- Batch limit según modelo ---
         max_batch = 4 if model_type == "sd15" else 1
         if model_type == "sdxl" and default_batch > 1:
@@ -366,6 +374,7 @@ async def main() -> None:
             seed=-1,
             scheduler=default_sched,
             use_karras=default_karras,
+            clip_skip=default_clip_skip,
             batch_size=default_batch,
             vram_profile=default_profile,
             save_metadata=True,
