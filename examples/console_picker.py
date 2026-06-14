@@ -38,9 +38,19 @@ from v_imagen_generator import (
 # Config
 # ---------------------------------------------------------------------------
 
-CHECKPOINTS_DIR = Path("C:/_IA/ComfyUI/ComfyUI/models/checkpoints")
-LORAS_DIR = Path("C:/_IA/ComfyUI/ComfyUI/models/loras")
-VAE_DIR = Path("C:/_IA/ComfyUI/ComfyUI/models/vae")
+import json
+
+CONFIG_PATH = PROJECT_ROOT / "config.json"
+try:
+    with open(CONFIG_PATH, encoding="utf-8") as f:
+        _cfg = json.load(f)
+except (FileNotFoundError, json.JSONDecodeError):
+    _cfg = {}
+
+CHECKPOINTS_DIR = Path(_cfg.get("checkpoints_dir", "C:/_IA/ComfyUI/ComfyUI/models/checkpoints"))
+LORAS_DIR = Path(_cfg.get("loras_dir", "C:/_IA/ComfyUI/ComfyUI/models/loras"))
+VAE_DIR = Path(_cfg.get("vaes_dir", "C:/_IA/ComfyUI/ComfyUI/models/vae"))
+OUTPUT_DIR = PROJECT_ROOT / _cfg.get("output_dir", ".output")
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +194,7 @@ async def main() -> None:
             print(f"  ✓ VAE: {selected_vae.stem}")
 
     # --- Output dir ---
-    output_dir = PROJECT_ROOT / ".output"
+    output_dir = OUTPUT_DIR
     output_dir.mkdir(exist_ok=True)
 
     # --- Build generator (una sola vez — el modelo queda cargado) ---

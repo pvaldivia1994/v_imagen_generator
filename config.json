@@ -1,0 +1,6 @@
+{
+  "checkpoints_dir": "C:/_IA/ComfyUI/ComfyUI/models/checkpoints",
+  "loras_dir": "C:/_IA/ComfyUI/ComfyUI/models/loras",
+  "vaes_dir": "C:/_IA/ComfyUI/ComfyUI/models/vae",
+  "output_dir": ".output"
+}
