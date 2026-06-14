@@ -230,11 +230,35 @@ async def main() -> None:
     default_sched = "euler"
     default_batch = 1
     default_profile = "balanced"
+    default_strength = 0.75
+    default_resize = "fit"
     valid_schedulers = ["euler", "euler_a", "dpmpp_2m", "unipc"]
 
     # --- Loop de generación ---
     while True:
         print("\n" + "─" * 55)
+
+        # --- Imagen de referencia (img2img) ---
+        ref_image = None
+        ref_choice = input("\n  ¿Usar imagen de referencia? (s/N): ").strip().lower()
+        if ref_choice in ("s", "si", "y", "yes"):
+            ref_path = input("  Ruta de la imagen: ").strip().replace('"', "")
+            while ref_path and not os.path.isfile(ref_path):
+                ref_path = input(f"  Archivo no encontrado. Ingresá la ruta correcta: ").strip().replace('"', "")
+            if ref_path and os.path.isfile(ref_path):
+                ref_image = Path(ref_path)
+
+                strength_str = input(f"  Strength 0.0-1.0 (default {default_strength}): ").strip()
+                if strength_str:
+                    try:
+                        default_strength = max(0.0, min(1.0, float(strength_str)))
+                    except ValueError:
+                        pass
+
+                resize = input(f"  Resize mode [fit/crop/stretch/none] (default {default_resize}): ").strip() or default_resize
+                while resize not in ("fit", "crop", "stretch", "none"):
+                    resize = input("  Modo inválido. Elegí fit, crop, stretch o none: ").strip() or default_resize
+                default_resize = resize
 
         # --- Prompts (nuevos cada vez) ---
         prompt = input("\n  Prompt positivo: ").strip()
@@ -312,6 +336,9 @@ async def main() -> None:
             model_type=model_type,
             loras=selected_loras,
             vae_path=str(selected_vae) if selected_vae else None,
+            reference_image=str(ref_image) if ref_image else None,
+            strength=default_strength if ref_image else 0.75,
+            resize_mode=default_resize if ref_image else "fit",
             output_dir=str(output_dir),
             filename_prefix=guid,
             width=512,

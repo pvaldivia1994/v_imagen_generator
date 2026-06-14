@@ -13,6 +13,7 @@ async generator can yield progress events in real time.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import queue as std_queue
@@ -20,10 +21,11 @@ import threading
 import time
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, List, Optional
+from pathlib import Path
+from typing import Any, AsyncIterator, Dict, List, Optional, Union
 
 import torch
-from PIL import Image
+from PIL import Image, ImageOps
 
 from v_imagen_generator.model_manager import ModelManager
 from v_imagen_generator.output import OutputManager
@@ -38,6 +40,92 @@ from v_imagen_generator.result import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# ImageInputResolver — carga, valida y prepara imágenes de entrada
+# ---------------------------------------------------------------------------
+
+
+class ImageInputResolver:
+    """Resuelve una imagen desde str, Path, o PIL.Image.
+
+    Aplica EXIF transpose, convierte a RGB, redimensiona según resize_mode.
+    """
+
+    @staticmethod
+    def resolve(
+        image_input: Union[str, Path, Image.Image],
+        target_width: int,
+        target_height: int,
+        resize_mode: str = "fit",
+    ) -> Image.Image:
+        """Cargar y preparar una imagen para img2img."""
+        image = ImageInputResolver._load(image_input)
+
+        # EXIF transpose (corrige rotación de fotos de celular)
+        try:
+            image = ImageOps.exif_transpose(image) or image
+        except Exception:
+            pass
+
+        # Convertir a RGB (elimina canal alpha)
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+
+        # Redimensionar
+        image = ImageInputResolver._resize(image, target_width, target_height, resize_mode)
+
+        return image
+
+    @staticmethod
+    def compute_hash(image: Image.Image) -> str:
+        """SHA256 de los bytes de la imagen (útil para metadata)."""
+        img_bytes = image.tobytes()
+        return hashlib.sha256(img_bytes).hexdigest()[:16]
+
+    @staticmethod
+    def _load(image_input: Union[str, Path, Image.Image]) -> Image.Image:
+        if isinstance(image_input, Image.Image):
+            return image_input
+        path = Path(image_input)
+        if not path.exists():
+            raise FileNotFoundError(f"Reference image not found: {path}")
+        return Image.open(str(path))
+
+    @staticmethod
+    def _resize(image: Image.Image, target_w: int, target_h: int, mode: str) -> Image.Image:
+        w, h = image.size
+
+        if mode == "stretch":
+            return image.resize((target_w, target_h), Image.LANCZOS)
+
+        if mode == "crop":
+            # Mantener proporción, recortar centro
+            ratio = max(target_w / w, target_h / h)
+            new_w = int(w * ratio)
+            new_h = int(h * ratio)
+            image = image.resize((new_w, new_h), Image.LANCZOS)
+            left = (new_w - target_w) // 2
+            top = (new_h - target_h) // 2
+            return image.crop((left, top, left + target_w, top + target_h))
+
+        if mode == "fit":
+            # Mantener proporción, rellenar con negro
+            ratio = min(target_w / w, target_h / h)
+            new_w = int(w * ratio)
+            new_h = int(h * ratio)
+            image = image.resize((new_w, new_h), Image.LANCZOS)
+            canvas = Image.new("RGB", (target_w, target_h), (0, 0, 0))
+            x = (target_w - new_w) // 2
+            y = (target_h - new_h) // 2
+            canvas.paste(image, (x, y))
+            return canvas
+
+        # "none": solo asegurar múltiplo de 8
+        w = w - (w % 8)
+        h = h - (h % 8)
+        return image.resize((max(64, w), max(64, h)), Image.LANCZOS)
 
 
 # ---------------------------------------------------------------------------
@@ -152,16 +240,46 @@ class DiffusionGenerator:
             # ---- Resolve final generation parameters ---------------
             is_flux = self.model_manager.current_model_type == "flux"
             seed = self._resolve_seed(request.seed)
+            is_img2img = request.reference_image is not None
+
+            # ---- Reference image (img2img) -------------------------
+            reference_pil: Optional[Image.Image] = None
+            reference_hash: Optional[str] = None
+            if is_img2img:
+                yield LifecycleEvent("loading_reference", "Loading reference image…")
+                try:
+                    reference_pil = ImageInputResolver.resolve(
+                        request.reference_image,
+                        request.width,
+                        request.height,
+                        request.resize_mode,
+                    )
+                    reference_hash = ImageInputResolver.compute_hash(reference_pil)
+                    yield LifecycleEvent("reference_ready", "Reference image ready")
+                except FileNotFoundError as e:
+                    yield ErrorEvent(message=str(e))
+                    return
+                except Exception as e:
+                    yield ErrorEvent(
+                        message=f"Failed to process reference image: {e}"
+                    )
+                    return
 
             # Build pipeline kwargs
             call_kwargs: Dict[str, Any] = {
                 "prompt": request.prompt,
                 "num_inference_steps": request.steps,
                 "guidance_scale": request.cfg_scale,
-                "width": request.width,
-                "height": request.height,
-                "num_images_per_prompt": request.batch_size,
+                "num_images_per_prompt": 1 if is_img2img else request.batch_size,
             }
+
+            if is_img2img:
+                call_kwargs["image"] = reference_pil
+                call_kwargs["strength"] = request.strength
+                # Ancho/alto los define la imagen de referencia en img2img
+            else:
+                call_kwargs["width"] = request.width
+                call_kwargs["height"] = request.height
 
             if not is_flux:
                 call_kwargs["negative_prompt"] = request.negative_prompt
@@ -267,6 +385,8 @@ class DiffusionGenerator:
                 request=request,
                 seed=seed,
                 elapsed=elapsed,
+                reference_path=str(request.reference_image) if isinstance(request.reference_image, (str, Path)) else None,
+                reference_hash=reference_hash,
             )
 
             # ---- completed ------------------------------------------
@@ -325,6 +445,8 @@ class DiffusionGenerator:
         request: GenerateRequest,
         seed: int,
         elapsed: float,
+        reference_path: Optional[str] = None,
+        reference_hash: Optional[str] = None,
     ) -> List[ImageArtifact]:
         """Convert pipeline output to saved images and return artifacts.
 
@@ -396,6 +518,11 @@ class DiffusionGenerator:
                     for l in (request.loras or [])
                 ],
                 vram_profile=request.vram_profile,
+                mode="image_to_image" if reference_path else "text_to_image",
+                reference_path=reference_path,
+                reference_hash=reference_hash,
+                strength=request.strength if reference_path else None,
+                resize_mode=request.resize_mode if reference_path else None,
             )
 
             # Use a single OutputManager for the whole batch (counter increments)

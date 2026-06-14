@@ -1,12 +1,26 @@
 """Request dataclasses for image generation.
 
-GenerateRequest, LoraRequest, and CancellationToken with field validation.
+GenerateRequest, LoraRequest, GenerationMode, and CancellationToken with field validation.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from enum import Enum
+from pathlib import Path
+from typing import Optional, Union
+
+from PIL import Image as PILImage
+
+
+class GenerationMode(str, Enum):
+    """Modo de generación. Auto-detectado si no se especifica."""
+
+    TEXT_TO_IMAGE = "text_to_image"
+    IMAGE_TO_IMAGE = "image_to_image"
+    INPAINT = "inpaint"
+    CONTROLNET = "controlnet"
+    IP_ADAPTER = "ip_adapter"
 
 
 @dataclass
@@ -72,6 +86,18 @@ class GenerateRequest:
     model_type: str = "auto"
     """Model architecture: ``"auto"``, ``"sd15"``, ``"sdxl"``, ``"sd3"``, ``"flux"``."""
 
+    mode: Optional[GenerationMode] = None
+    """Auto-detectado: reference_image presente → IMAGE_TO_IMAGE, sino TEXT_TO_IMAGE."""
+
+    reference_image: Optional[Union[str, Path, PILImage.Image]] = None
+    """Ruta a archivo, Path, o PIL.Image ya cargada en memoria. None → txt2img."""
+
+    strength: float = 0.75
+    """0.0 = sin cambios, 1.0 = máximo cambio. Solo aplica si reference_image no es None."""
+
+    resize_mode: str = "fit"
+    """``"fit"``, ``"crop"``, ``"stretch"``, ``"none"``."""
+
     width: int = 512
     """Output image width in pixels."""
 
@@ -126,6 +152,14 @@ class GenerateRequest:
         """Validate fields after construction."""
         if not self.prompt or not self.prompt.strip():
             raise ValueError("prompt must not be empty")
+
+        if self.strength < 0.0 or self.strength > 1.0:
+            raise ValueError("strength must be between 0.0 and 1.0")
+
+        if self.resize_mode not in ("fit", "crop", "stretch", "none"):
+            raise ValueError(
+                f"resize_mode must be one of fit, crop, stretch, none, got {self.resize_mode!r}"
+            )
 
         if self.batch_size > 1:
             model_name = (self.model or "").lower()

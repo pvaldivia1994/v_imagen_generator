@@ -23,12 +23,14 @@ from diffusers import (
     DPMSolverMultistepScheduler,
     EulerAncestralDiscreteScheduler,
     EulerDiscreteScheduler,
+    StableDiffusionImg2ImgPipeline,
     StableDiffusionPipeline,
+    StableDiffusionXLImg2ImgPipeline,
     StableDiffusionXLPipeline,
     UniPCMultistepScheduler,
 )
 
-from v_imagen_generator.request import GenerateRequest, LoraRequest
+from v_imagen_generator.request import GenerateRequest, GenerationMode, LoraRequest
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +80,7 @@ class PipelineKey:
 
     model_path: str
     model_type: str
+    mode: str
     precision: str
     vram_profile: str
     tiny_vae: bool
@@ -152,9 +155,13 @@ class ModelManager:
         tiny_vae = getattr(request, "tiny_vae", False)
         vae_path = request.vae_path or ""
 
+        # Auto-detect generation mode
+        mode = request.mode or GenerationMode.IMAGE_TO_IMAGE if request.reference_image else GenerationMode.TEXT_TO_IMAGE
+
         key = PipelineKey(
             model_path=model_path,
             model_type=model_type,
+            mode=mode.value,
             precision=precision,
             vram_profile=vram_profile,
             tiny_vae=tiny_vae,
@@ -168,6 +175,7 @@ class ModelManager:
             self.pipeline = self._load(
                 model_path=model_path,
                 model_type=model_type,
+                mode=mode,
                 precision=precision,
                 vram_profile=vram_profile,
                 tiny_vae=tiny_vae,
@@ -314,6 +322,7 @@ class ModelManager:
         self,
         model_path: str,
         model_type: str,
+        mode: GenerationMode,
         precision: str,
         vram_profile: str,
         tiny_vae: bool,
@@ -351,15 +360,14 @@ class ModelManager:
             torch_dtype = torch.float32
 
         # --- Pipeline class -----------------------------------------
-        pipe_cls = PIPELINE_MAP.get(model_type)
-        if pipe_cls is None:
-            raise ValueError(
-                f"Unsupported model type: {model_type!r}. "
-                f"Supported: {list(PIPELINE_MAP)}"
-            )
-
+        # --- Pipeline class según modelo y modo ---------------------
+        pipe_cls = self._get_pipeline_class(model_type, mode)
         logger.info(
-            "Loading %s from %s (dtype=%s)", model_type, model_path, torch_dtype
+            "Loading %s %s from %s (dtype=%s)",
+            model_type,
+            mode.value,
+            model_path,
+            torch_dtype,
         )
 
         # --- Load ---------------------------------------------------
@@ -428,6 +436,15 @@ class ModelManager:
                 logger.warning(
                     "Failed to load external VAE %s: %s", vae_path, exc
                 )
+
+        # --- Tiny VAE (solo si no hay external VAE) ------------------
+        if tiny_vae and not (vae_path and os.path.isfile(vae_path)):
+            tiny_repo = TINY_VAE_MAP.get(model_type)
+            if tiny_repo:
+                try:
+                    pipe.vae = AutoencoderTiny.from_pretrained(
+                        tiny_repo, torch_dtype=torch_dtype
+                    )
                     logger.info("Tiny VAE loaded: %s", tiny_repo)
                 except Exception as exc:
                     logger.warning(
@@ -657,6 +674,26 @@ class ModelManager:
         except Exception:
             logger.debug("Could not read safetensors header from %s", model_path)
             return None
+
+    # ------------------------------------------------------------------
+    # Internal: pipeline class selection
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _get_pipeline_class(model_type: str, mode: GenerationMode) -> type:
+        """Retorna la clase de pipeline según tipo de modelo y modo.
+
+        SD 1.5 → StableDiffusionPipeline / StableDiffusionImg2ImgPipeline
+        SDXL   → StableDiffusionXLPipeline / StableDiffusionXLImg2ImgPipeline
+        """
+        if mode == GenerationMode.IMAGE_TO_IMAGE:
+            if model_type == "sdxl":
+                return StableDiffusionXLImg2ImgPipeline
+            return StableDiffusionImg2ImgPipeline
+        # TEXT_TO_IMAGE (default)
+        if model_type == "sdxl":
+            return StableDiffusionXLPipeline
+        return StableDiffusionPipeline
 
     # ------------------------------------------------------------------
     # Internal: in-place hot-swaps

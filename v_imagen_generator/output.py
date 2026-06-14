@@ -122,13 +122,18 @@ class OutputManager:
         height: int,
         loras: Optional[List[Dict[str, Any]]] = None,
         vram_profile: str = "balanced",
+        mode: str = "text_to_image",
+        reference_path: Optional[str] = None,
+        reference_hash: Optional[str] = None,
+        strength: Optional[float] = None,
+        resize_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Build the standard generation metadata dict.
 
         This dict is used for both PNG embedding and the JSON sidecar,
         matching the schema defined in the image-metadata spec.
         """
-        return {
+        meta: Dict[str, Any] = {
             "prompt": prompt,
             "negative_prompt": negative_prompt,
             "model": model,
@@ -142,8 +147,21 @@ class OutputManager:
             "height": height,
             "loras": loras or [],
             "vram_profile": vram_profile,
+            "mode": mode,
             "created_at": datetime.now().isoformat(),
         }
+
+        if mode == "image_to_image":
+            if reference_path:
+                meta["reference_image"] = reference_path
+            if reference_hash:
+                meta["reference_image_hash"] = reference_hash
+            if strength is not None:
+                meta["strength"] = strength
+            if resize_mode:
+                meta["resize_mode"] = resize_mode
+
+        return meta
 
     # ------------------------------------------------------------------
     # Internal helpers
