@@ -120,6 +120,7 @@ class ModelManager:
         self.current_key: Optional[PipelineKey] = None
         self.pipeline = None
         self._current_scheduler: Optional[str] = None
+        self._current_karras: bool = False
         self._current_loras: List[LoraRequest] = []
         self._current_model_type: Optional[str] = None
 
@@ -181,17 +182,21 @@ class ModelManager:
                 tiny_vae=tiny_vae,
                 vae_path=vae_path,
                 scheduler_name=request.scheduler,
+                use_karras=request.use_karras,
                 loras=request.loras or [],
             )
             self.current_key = key
             self._current_model_type = model_type
             self._current_scheduler = request.scheduler
+            self._current_karras = request.use_karras
             self._current_loras = list(request.loras) if request.loras else []
         else:
             # --- In-place hot-swaps ---------------------------------
-            if request.scheduler != self._current_scheduler:
-                self._apply_scheduler(self.pipeline, request.scheduler)
+            needs_reapply = False
+            if request.scheduler != self._current_scheduler or request.use_karras != self._current_karras:
+                self._apply_scheduler(self.pipeline, request.scheduler, request.use_karras)
                 self._current_scheduler = request.scheduler
+                self._current_karras = request.use_karras
 
             incoming_loras = list(request.loras) if request.loras else []
             if incoming_loras != self._current_loras:
@@ -328,6 +333,7 @@ class ModelManager:
         tiny_vae: bool,
         vae_path: str,
         scheduler_name: str,
+        use_karras: bool,
         loras: List[LoraRequest],
     ):
         """Load a new pipeline from *model_path*.
@@ -486,7 +492,7 @@ class ModelManager:
 
         # --- Scheduler (skip for FLUX) ------------------------------
         if model_type != "flux":
-            self._apply_scheduler(pipe, scheduler_name)
+            self._apply_scheduler(pipe, scheduler_name, use_karras)
 
         # --- LoRAs --------------------------------------------------
         self._apply_loras(pipe, loras)
@@ -700,11 +706,14 @@ class ModelManager:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _apply_scheduler(pipeline, scheduler_name: str) -> None:
+    def _apply_scheduler(pipeline, scheduler_name: str, use_karras: bool = False) -> None:
         """Swap the scheduler on *pipeline* in-place.
 
         FLUX pipelines are skipped because they require
         ``FlowMatchEulerDiscreteScheduler``.
+
+        Args:
+            use_karras: If True, enables Karras sigmas for better quality.
         """
         sched_cls = SCHEDULER_MAP.get(scheduler_name)
         if sched_cls is None:
@@ -712,8 +721,15 @@ class ModelManager:
                 "Unknown scheduler %r, falling back to Euler", scheduler_name
             )
             sched_cls = EulerDiscreteScheduler
-        pipeline.scheduler = sched_cls.from_config(pipeline.scheduler.config)
-        logger.debug("Scheduler hot-swapped to %s", scheduler_name)
+        config = pipeline.scheduler.config
+        if use_karras:
+            pipeline.scheduler = sched_cls.from_config(
+                config, use_karras_sigmas=True
+            )
+            logger.debug("Scheduler hot-swapped to %s (Karras)", scheduler_name)
+        else:
+            pipeline.scheduler = sched_cls.from_config(config)
+            logger.debug("Scheduler hot-swapped to %s", scheduler_name)
 
     @staticmethod
     def _apply_loras(pipeline, loras: List[LoraRequest]) -> None:
@@ -750,6 +766,7 @@ class ModelManager:
             self.pipeline = None
         self.current_key = None
         self._current_scheduler = None
+        self._current_karras = False
         self._current_loras = []
         self._current_model_type = None
         gc.collect()

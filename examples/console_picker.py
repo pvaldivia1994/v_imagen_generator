@@ -228,6 +228,7 @@ async def main() -> None:
     default_steps = 20
     default_cfg = 7.0
     default_sched = "euler"
+    default_karras = False
     default_batch = 1
     default_profile = "balanced"
     default_strength = 0.75
@@ -293,6 +294,13 @@ async def main() -> None:
             sched = input(f"  Scheduler inválido. Elegí entre {valid_schedulers}: ").strip() or default_sched
         default_sched = sched
 
+        karras_str = input(f"  ¿Schedule Karras? (s/N, default {'sí' if default_karras else 'no'}): ").strip().lower()
+        if karras_str in ("s", "si", "y", "yes"):
+            default_karras = True
+        elif karras_str in ("n", "no"):
+            default_karras = False
+        # si está vacío y es la primera vez, queda False; si ya estaba True, se mantiene
+
         # --- Batch limit según modelo ---
         max_batch = 4 if model_type == "sd15" else 1
         if model_type == "sdxl" and default_batch > 1:
@@ -347,6 +355,7 @@ async def main() -> None:
             cfg_scale=default_cfg,
             seed=-1,
             scheduler=default_sched,
+            use_karras=default_karras,
             batch_size=default_batch,
             vram_profile=default_profile,
             save_metadata=True,

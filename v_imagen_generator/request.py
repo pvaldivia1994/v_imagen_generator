@@ -116,6 +116,9 @@ class GenerateRequest:
     scheduler: str = "euler"
     """Scheduler name (e.g. ``"euler"``, ``"euler_a"``, ``"dpmpp_2m"``)."""
 
+    use_karras: bool = False
+    """Usar schedule Karras (mejores resultados con pasos bajos)."""
+
     batch_size: int = 1
     """Number of images to generate in one pipeline run."""
 

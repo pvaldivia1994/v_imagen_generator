@@ -11,6 +11,14 @@ from v_imagen_generator.request import (
     GenerationMode,
     LoraRequest,
 )
+from v_imagen_generator.result import (
+    CancelledEvent,
+    CompletedEvent,
+    ErrorEvent,
+    GenerateResult,
+    ImageArtifact,
+    ProgressEvent,
+)
 
 __all__ = [
     # Main API
