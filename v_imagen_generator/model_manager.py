@@ -44,6 +44,7 @@ logger = logging.getLogger(__name__)
 SCHEDULER_MAP: Dict[str, type] = {
     "ddim": DDIMScheduler,
     "dpmpp_2m": DPMSolverMultistepScheduler,
+    "dpmpp_2m_sde": DPMSolverMultistepScheduler,
     "dpmpp_sde": DPMSolverSDEScheduler,
     "euler": EulerDiscreteScheduler,
     "euler_a": EulerAncestralDiscreteScheduler,
@@ -727,12 +728,24 @@ class ModelManager:
                 "Unknown scheduler %r, falling back to Euler", scheduler_name
             )
             sched_cls = EulerDiscreteScheduler
+
         config = pipeline.scheduler.config
+        extra_kwargs: Dict[str, Any] = {}
+
         if use_karras:
-            pipeline.scheduler = sched_cls.from_config(
-                config, use_karras_sigmas=True
+            extra_kwargs["use_karras_sigmas"] = True
+
+        # DPM++ 2M SDE usa algorithm_type distinto
+        if scheduler_name == "dpmpp_2m_sde":
+            extra_kwargs["algorithm_type"] = "sde-dpmsolver++"
+
+        if extra_kwargs:
+            pipeline.scheduler = sched_cls.from_config(config, **extra_kwargs)
+            logger.debug(
+                "Scheduler hot-swapped to %s (%s)",
+                scheduler_name,
+                ", ".join(extra_kwargs),
             )
-            logger.debug("Scheduler hot-swapped to %s (Karras)", scheduler_name)
         else:
             pipeline.scheduler = sched_cls.from_config(config)
             logger.debug("Scheduler hot-swapped to %s", scheduler_name)
