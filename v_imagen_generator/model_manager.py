@@ -25,6 +25,7 @@ from diffusers import (
     DPMSolverSDEScheduler,
     EulerAncestralDiscreteScheduler,
     EulerDiscreteScheduler,
+    HeunDiscreteScheduler,
     StableDiffusionImg2ImgPipeline,
     StableDiffusionPipeline,
     StableDiffusionXLImg2ImgPipeline,
@@ -46,6 +47,7 @@ SCHEDULER_MAP: Dict[str, type] = {
     "dpmpp_sde": DPMSolverSDEScheduler,
     "euler": EulerDiscreteScheduler,
     "euler_a": EulerAncestralDiscreteScheduler,
+    "heun": HeunDiscreteScheduler,
     "unipc": UniPCMultistepScheduler,
 }
 
