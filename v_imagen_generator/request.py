@@ -119,13 +119,6 @@ class GenerateRequest:
     scheduler: str = "normal"
     """Sigma schedule (normal, karras, exponential, beta, sgm_uniform)."""
 
-    clip_skip: int = 1
-    """Saltar N capas finales del text encoder CLIP.
-    1 = última capa (default), 2 = saltea última, útil en SD 1.5."""
-
-    use_karras: bool = False
-    """Usar schedule Karras (mejores resultados con pasos bajos)."""
-
     batch_size: int = 1
     """Number of images to generate in one pipeline run."""
 
@@ -158,6 +151,12 @@ class GenerateRequest:
     cancellation_token: Optional[CancellationToken] = None
     """Optional token for cooperative cancellation."""
 
+    clip_skip: int = 0
+    """Saltar N capas finales del text encoder CLIP (0 = usar stop_at_clip_layer)."""
+
+    stop_at_clip_layer: int = -1
+    """ComfyUI-style: -1 = última capa, -2 = saltea 1, ... -24 = primera capa."""
+
     def __post_init__(self) -> None:
         """Validate fields after construction."""
         if not self.prompt or not self.prompt.strip():
@@ -169,6 +168,11 @@ class GenerateRequest:
         if self.resize_mode not in ("fit", "crop", "stretch", "none"):
             raise ValueError(
                 f"resize_mode must be one of fit, crop, stretch, none, got {self.resize_mode!r}"
+            )
+
+        if self.stop_at_clip_layer < -24 or self.stop_at_clip_layer > -1:
+            raise ValueError(
+                f"stop_at_clip_layer must be between -24 and -1, got {self.stop_at_clip_layer}"
             )
 
         if self.batch_size > 1:

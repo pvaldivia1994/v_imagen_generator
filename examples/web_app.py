@@ -246,10 +246,12 @@ HTML_PAGE = """
 
     <div class="flex" style="margin-top:10px">
       <div>
-        <label>CLIP skip</label>
+        <label>CLIP stop_at_layer</label>
         <select id="clip_skip">
-          <option value="1">1 (última capa)</option>
-          <option value="2">2 (saltea última)</option>
+          <option value="-1">-1 (última capa)</option>
+          <option value="-2">-2 (saltea 1)</option>
+          <option value="-3">-3 (saltea 2)</option>
+          <option value="-4">-4 (saltea 3)</option>
         </select>
       </div>
       <div>
@@ -379,7 +381,8 @@ document.getElementById("genForm").addEventListener("submit", async (e) => {
     height: h,
     sampler: val("sampler"),
     scheduler: val("scheduler"),
-    clip_skip: parseInt(val("clip_skip")),
+    clip_skip: 0,
+    stop_at_clip_layer: parseInt(val("clip_skip")),
     vram: val("vram"),
     batch: Math.min(parseInt(val("batch")), 4),
   };
@@ -506,7 +509,8 @@ async def generate(request: Request):
         seed=data.get("seed", -1),
         sampler=data.get("sampler", "euler"),
         scheduler=data.get("scheduler", "normal"),
-        clip_skip=data.get("clip_skip", 1),
+        clip_skip=0,
+        stop_at_clip_layer=data.get("stop_at_clip_layer", -1),
         vram_profile=data.get("vram", "balanced"),
         batch_size=batch,
         save_metadata=True,
