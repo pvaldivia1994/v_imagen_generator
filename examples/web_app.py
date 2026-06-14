@@ -394,7 +394,7 @@ document.getElementById("genForm").addEventListener("submit", async (e) => {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      const lines = decoder.decode(value).split("\n").filter(l => l.trim());
+      const lines = decoder.decode(value).split("\\n").filter(l => l.trim());
       for (const line of lines) {
         if (!line.startsWith("data: ")) continue;
         const data = JSON.parse(line.slice(6));
