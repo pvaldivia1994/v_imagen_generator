@@ -330,7 +330,7 @@ async def main() -> None:
             sampler = input(f"  Sampler inválido. Elegí entre {valid_samplers}: ").strip() or default_sampler
         default_sampler = sampler
 
-        valid_schedules = ["normal", "karras", "exponential", "beta", "sgm_uniform"]
+        valid_schedules = ["normal", "simple", "karras", "exponential", "beta", "sgm_uniform"]
         sched = input(f"  Schedule {valid_schedules} (default {default_sched}): ").strip() or default_sched
         while sched not in valid_schedules:
             sched = input(f"  Schedule inválido. Elegí entre {valid_schedules}: ").strip() or default_sched

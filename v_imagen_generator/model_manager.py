@@ -741,6 +741,7 @@ class ModelManager:
             extra_kwargs["use_beta_sigmas"] = True
         elif schedule == "sgm_uniform":
             extra_kwargs["timestep_spacing"] = "trailing"
+        # "simple" y "normal" son el default (sin kwargs extra)
 
         # DPM++ 2M SDE usa algorithm_type distinto
         if sampler_name == "dpmpp_2m_sde":

@@ -236,6 +236,7 @@ HTML_PAGE = """
         <label>Schedule</label>
         <select id="scheduler">
           <option value="normal">Normal</option>
+          <option value="simple">Simple</option>
           <option value="karras">Karras</option>
           <option value="exponential">Exponential</option>
           <option value="beta">Beta</option>
