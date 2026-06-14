@@ -155,7 +155,7 @@ HTML_PAGE = """
 </head>
 <body>
 <div class="container">
-  <h1>🎨 v_imagen_generator</h1>
+  <h1>🎨 v_imagen_generator <span id="cudaStatus" style="font-size:0.8rem;color:#666;font-weight:normal;"></span></h1>
 
   <form id="genForm">
     <div class="grid">
@@ -330,10 +330,24 @@ async function loadOptions() {
     fill(loras, sel("lora1"), "ninguna");
     fill(loras, sel("lora2"), "ninguna");
     loadGallery();
+    loadCudaStatus();
   } catch(e) {
     document.getElementById("error").textContent = "❌ Error al cargar opciones: " + e.message;
     document.getElementById("error").style.display = "block";
   }
+}
+
+async function loadCudaStatus() {
+  try {
+    const r = await fetch(API+"/api/cuda");
+    const info = await r.json();
+    const el = document.getElementById("cudaStatus");
+    if (info.available) {
+      el.innerHTML = `⚡ ${info.device} (${info.vram_free_gb}/${info.vram_total_gb}GB libre)`;
+    } else {
+      el.innerHTML = "⚠️ CPU (sin CUDA)";
+    }
+  } catch(e) {}
 }
 
 async function loadGallery() {
@@ -474,6 +488,20 @@ async def list_vaes():
 async def list_gallery():
     files = sorted(OUTPUT_DIR.glob("*.png"), key=os.path.getmtime, reverse=True)[:20]
     return [f.name for f in files]
+
+
+@app.get("/api/cuda")
+async def cuda_info():
+    import torch
+    avail = torch.cuda.is_available()
+    name = torch.cuda.get_device_name(0) if avail else "CPU"
+    free, total = torch.cuda.mem_get_info(0) if avail else (0, 0)
+    return {
+        "available": avail,
+        "device": name,
+        "vram_total_gb": round(total / (1024**3), 2) if avail else 0,
+        "vram_free_gb": round(free / (1024**3), 2) if avail else 0,
+    }
 
 
 @app.post("/api/generate")
