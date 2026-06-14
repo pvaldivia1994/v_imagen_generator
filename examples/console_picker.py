@@ -239,14 +239,14 @@ async def main() -> None:
     default_cfg = 7.0
     default_width = 512
     default_height = 512
-    default_sched = "euler"
+    default_sched = "normal"
+    default_sampler = "euler"
     default_clip_skip = 1
-    default_karras = False
     default_batch = 1
     default_profile = "balanced"
     default_strength = 0.75
     default_resize = "fit"
-    valid_schedulers = ["ddim", "dpmpp_2m", "dpmpp_2m_sde", "dpmpp_sde", "euler", "euler_a", "heun", "unipc"]
+    valid_samplers = ["ddim", "dpmpp_2m", "dpmpp_2m_sde", "dpmpp_sde", "euler", "euler_a", "heun", "unipc"]
 
     # --- Loop de generación ---
     while True:
@@ -325,17 +325,16 @@ async def main() -> None:
             else:
                 print("  Formato inválido. Usá ancho x alto ej: 1024x1024")
 
-        sched = input(f"  Scheduler {valid_schedulers} (default {default_sched}): ").strip() or default_sched
-        while sched not in valid_schedulers:
-            sched = input(f"  Scheduler inválido. Elegí entre {valid_schedulers}: ").strip() or default_sched
-        default_sched = sched
+        sampler = input(f"  Sampler {valid_samplers} (default {default_sampler}): ").strip() or default_sampler
+        while sampler not in valid_samplers:
+            sampler = input(f"  Sampler inválido. Elegí entre {valid_samplers}: ").strip() or default_sampler
+        default_sampler = sampler
 
-        karras_str = input(f"  ¿Schedule Karras? (s/N, default {'sí' if default_karras else 'no'}): ").strip().lower()
-        if karras_str in ("s", "si", "y", "yes"):
-            default_karras = True
-        elif karras_str in ("n", "no"):
-            default_karras = False
-        # si está vacío y es la primera vez, queda False; si ya estaba True, se mantiene
+        valid_schedules = ["normal", "karras", "exponential", "beta", "sgm_uniform"]
+        sched = input(f"  Schedule {valid_schedules} (default {default_sched}): ").strip() or default_sched
+        while sched not in valid_schedules:
+            sched = input(f"  Schedule inválido. Elegí entre {valid_schedules}: ").strip() or default_sched
+        default_sched = sched
 
         clip_str = input(f"  CLIP skip (1=última capa, 2=saltea última, default {default_clip_skip}): ").strip()
         if clip_str:
@@ -397,8 +396,8 @@ async def main() -> None:
             steps=default_steps,
             cfg_scale=default_cfg,
             seed=-1,
+            sampler=default_sampler,
             scheduler=default_sched,
-            use_karras=default_karras,
             clip_skip=default_clip_skip,
             batch_size=default_batch,
             vram_profile=default_profile,

@@ -90,7 +90,7 @@ def get_generator() -> VImagenGenerator:
             "models_directory": str(CHECKPOINTS_DIR),
             "output_directory": str(OUTPUT_DIR),
             "default_model": None,
-            "default_scheduler": "euler",
+            "default_scheduler": "normal",
             "device": "cuda",
             "torch_dtype": "fp16",
             "vram_profile": "balanced",
@@ -220,8 +220,8 @@ HTML_PAGE = """
         <input type="text" id="resolution" value="512x512" placeholder="ancho x alto">
       </div>
       <div>
-        <label>Scheduler</label>
-        <select id="scheduler">
+        <label>Sampler</label>
+        <select id="sampler">
           <option value="euler">Euler</option>
           <option value="euler_a">Euler a</option>
           <option value="dpmpp_2m" selected>DPM++ 2M</option>
@@ -233,10 +233,13 @@ HTML_PAGE = """
         </select>
       </div>
       <div>
-        <label>Karras</label>
-        <select id="karras">
-          <option value="false">No</option>
-          <option value="true">Sí</option>
+        <label>Schedule</label>
+        <select id="scheduler">
+          <option value="normal">Normal</option>
+          <option value="karras">Karras</option>
+          <option value="exponential">Exponential</option>
+          <option value="beta">Beta</option>
+          <option value="sgm_uniform">SGM Uniform</option>
         </select>
       </div>
     </div>
@@ -374,8 +377,8 @@ document.getElementById("genForm").addEventListener("submit", async (e) => {
     seed: parseInt(val("seed")),
     width: w,
     height: h,
+    sampler: val("sampler"),
     scheduler: val("scheduler"),
-    karras: val("karras") === "true",
     clip_skip: parseInt(val("clip_skip")),
     vram: val("vram"),
     batch: Math.min(parseInt(val("batch")), 4),
@@ -501,8 +504,8 @@ async def generate(request: Request):
         steps=data.get("steps", 20),
         cfg_scale=data.get("cfg", 7.0),
         seed=data.get("seed", -1),
-        scheduler=data.get("scheduler", "euler"),
-        use_karras=data.get("karras", False),
+        sampler=data.get("sampler", "euler"),
+        scheduler=data.get("scheduler", "normal"),
         clip_skip=data.get("clip_skip", 1),
         vram_profile=data.get("vram", "balanced"),
         batch_size=batch,

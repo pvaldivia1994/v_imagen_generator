@@ -113,8 +113,11 @@ class GenerateRequest:
     seed: Optional[int] = None
     """Random seed. ``None`` = random."""
 
-    scheduler: str = "euler"
-    """Scheduler name (e.g. ``"euler"``, ``"euler_a"``, ``"dpmpp_2m"``)."""
+    sampler: str = "euler"
+    """Algoritmo de muestreo (euler, euler_a, heun, dpmpp_2m, dpmpp_sde, ddim, unipc)."""
+
+    scheduler: str = "normal"
+    """Sigma schedule (normal, karras, exponential, beta, sgm_uniform)."""
 
     clip_skip: int = 1
     """Saltar N capas finales del text encoder CLIP.

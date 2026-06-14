@@ -126,8 +126,8 @@ class ModelManager:
         self.settings = settings
         self.current_key: Optional[PipelineKey] = None
         self.pipeline = None
-        self._current_scheduler: Optional[str] = None
-        self._current_karras: bool = False
+        self._current_sampler: Optional[str] = None
+        self._current_schedule: str = "normal"
         self._current_loras: List[LoraRequest] = []
         self._current_model_type: Optional[str] = None
 
@@ -188,22 +188,22 @@ class ModelManager:
                 vram_profile=vram_profile,
                 tiny_vae=tiny_vae,
                 vae_path=vae_path,
-                scheduler_name=request.scheduler,
-                use_karras=request.use_karras,
+                sampler_name=request.sampler,
+                schedule=request.scheduler,
                 loras=request.loras or [],
             )
             self.current_key = key
             self._current_model_type = model_type
-            self._current_scheduler = request.scheduler
-            self._current_karras = request.use_karras
+            self._current_sampler = request.sampler
+            self._current_schedule = request.scheduler
             self._current_loras = list(request.loras) if request.loras else []
         else:
             # --- In-place hot-swaps ---------------------------------
             needs_reapply = False
-            if request.scheduler != self._current_scheduler or request.use_karras != self._current_karras:
-                self._apply_scheduler(self.pipeline, request.scheduler, request.use_karras)
-                self._current_scheduler = request.scheduler
-                self._current_karras = request.use_karras
+            if request.sampler != self._current_sampler or request.scheduler != self._current_schedule:
+                self._apply_sampler(self.pipeline, request.sampler, request.scheduler)
+                self._current_sampler = request.sampler
+                self._current_schedule = request.scheduler
 
             incoming_loras = list(request.loras) if request.loras else []
             if incoming_loras != self._current_loras:
@@ -224,7 +224,8 @@ class ModelManager:
             "loaded": True,
             "model_path": self.current_key.model_path if self.current_key else None,
             "model_type": self._current_model_type,
-            "scheduler": self._current_scheduler,
+            "sampler": self._current_sampler,
+            "schedule": self._current_schedule,
             "loras": [{"path": l.path, "weight": l.weight} for l in self._current_loras],
         }
 
@@ -339,8 +340,8 @@ class ModelManager:
         vram_profile: str,
         tiny_vae: bool,
         vae_path: str,
-        scheduler_name: str,
-        use_karras: bool,
+        sampler_name: str,
+        schedule: str,
         loras: List[LoraRequest],
     ):
         """Load a new pipeline from *model_path*.
@@ -497,9 +498,9 @@ class ModelManager:
                 # Slicing enabled + move to GPU (no offload)
                 pipe.to("cuda")
 
-        # --- Scheduler (skip for FLUX) ------------------------------
+        # --- Sampler / Schedule (skip for FLUX) ----------------------
         if model_type != "flux":
-            self._apply_scheduler(pipe, scheduler_name, use_karras)
+            self._apply_sampler(pipe, sampler_name, schedule)
 
         # --- LoRAs --------------------------------------------------
         self._apply_loras(pipe, loras)
@@ -713,42 +714,49 @@ class ModelManager:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _apply_scheduler(pipeline, scheduler_name: str, use_karras: bool = False) -> None:
-        """Swap the scheduler on *pipeline* in-place.
+    def _apply_sampler(pipeline, sampler_name: str, schedule: str = "normal") -> None:
+        """Swap the sampler+scheduler on *pipeline* in-place.
 
-        FLUX pipelines are skipped because they require
-        ``FlowMatchEulerDiscreteScheduler``.
+        *sampler_name* es el algoritmo (euler, dpmpp_2m, heun, etc.)
+        *schedule* es el sigma schedule (normal, karras, exponential, beta, sgm_uniform).
 
-        Args:
-            use_karras: If True, enables Karras sigmas for better quality.
+        FLUX pipelines son saltados porque requieren FlowMatchEulerDiscreteScheduler.
         """
-        sched_cls = SCHEDULER_MAP.get(scheduler_name)
+        sched_cls = SCHEDULER_MAP.get(sampler_name)
         if sched_cls is None:
             logger.warning(
-                "Unknown scheduler %r, falling back to Euler", scheduler_name
+                "Unknown sampler %r, falling back to Euler", sampler_name
             )
             sched_cls = EulerDiscreteScheduler
 
         config = pipeline.scheduler.config
         extra_kwargs: Dict[str, Any] = {}
 
-        if use_karras:
+        # Mapeo de sigma schedules a kwargs de diffusers
+        if schedule == "karras":
             extra_kwargs["use_karras_sigmas"] = True
+        elif schedule == "exponential":
+            extra_kwargs["use_exponential_sigmas"] = True
+        elif schedule == "beta":
+            extra_kwargs["use_beta_sigmas"] = True
+        elif schedule == "sgm_uniform":
+            extra_kwargs["timestep_spacing"] = "trailing"
 
         # DPM++ 2M SDE usa algorithm_type distinto
-        if scheduler_name == "dpmpp_2m_sde":
+        if sampler_name == "dpmpp_2m_sde":
             extra_kwargs["algorithm_type"] = "sde-dpmsolver++"
 
         if extra_kwargs:
             pipeline.scheduler = sched_cls.from_config(config, **extra_kwargs)
             logger.debug(
-                "Scheduler hot-swapped to %s (%s)",
-                scheduler_name,
+                "Sampler %s with schedule %s (%s)",
+                sampler_name,
+                schedule,
                 ", ".join(extra_kwargs),
             )
         else:
             pipeline.scheduler = sched_cls.from_config(config)
-            logger.debug("Scheduler hot-swapped to %s", scheduler_name)
+            logger.debug("Sampler %s (schedule %s)", sampler_name, schedule)
 
     @staticmethod
     def _apply_loras(pipeline, loras: List[LoraRequest]) -> None:
@@ -784,8 +792,8 @@ class ModelManager:
             del self.pipeline
             self.pipeline = None
         self.current_key = None
-        self._current_scheduler = None
-        self._current_karras = False
+        self._current_sampler = None
+        self._current_schedule = "normal"
         self._current_loras = []
         self._current_model_type = None
         gc.collect()

@@ -512,6 +512,7 @@ class DiffusionGenerator:
                 steps=request.steps,
                 cfg_scale=request.cfg_scale,
                 scheduler=request.scheduler,
+                sampler=request.sampler,
                 width=pil_img.width,
                 height=pil_img.height,
                 loras=[

@@ -268,7 +268,7 @@ async def async_main(args: argparse.Namespace) -> int:
     # --- Run generation --------------------------------------------------
     print(f"🎨 Generating image for prompt: {request.prompt!r}")
     print(f"   Model: {args.model or '(from config)'}")
-    print(f"   Steps: {request.steps}, Scheduler: {request.scheduler}")
+    print(f"   Sampler: {request.sampler}, Schedule: {request.scheduler}")
     print(f"   Size: {request.width}x{request.height}")
     print()
 
