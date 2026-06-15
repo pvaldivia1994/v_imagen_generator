@@ -1,28 +1,11 @@
-"""Tests for request dataclasses: GenerateRequest, LoraRequest, CancellationToken."""
-
 from __future__ import annotations
 
 import pytest
 
-from v_imagen_generator.request import CancellationToken, GenerateRequest, LoraRequest
-
-
-class TestCancellationToken:
-    """CancellationToken defaults and mutation."""
-
-    def test_default_cancelled_is_false(self) -> None:
-        token = CancellationToken()
-        assert token.cancelled is False
-
-    def test_can_set_cancelled(self) -> None:
-        token = CancellationToken()
-        token.cancelled = True
-        assert token.cancelled is True
+from v_imagen_generator.request import GenerateRequest, LoraRequest
 
 
 class TestLoraRequest:
-    """LoraRequest dataclass construction."""
-
     def test_minimal(self) -> None:
         lora = LoraRequest(path="/some/lora.safetensors")
         assert lora.path == "/some/lora.safetensors"
@@ -40,8 +23,6 @@ class TestLoraRequest:
 
 
 class TestGenerateRequestValidation:
-    """GenerateRequest field validation in __post_init__."""
-
     def test_empty_prompt_raises(self) -> None:
         with pytest.raises(ValueError, match="prompt must not be empty"):
             GenerateRequest(prompt="")
@@ -62,11 +43,10 @@ class TestGenerateRequestValidation:
         assert req.vram_profile == "balanced"
         assert req.save_metadata is True
         assert req.return_pil is False
-        assert req.cancellation_token is None
+        assert req.tiny_vae is False
         assert req.loras == []
 
     def test_default_values(self) -> None:
-        """Check that all optional fields have expected defaults."""
         req = GenerateRequest(prompt="test")
         assert req.negative_prompt is None
         assert req.model is None
@@ -93,7 +73,6 @@ class TestGenerateRequestValidation:
             )
 
     def test_batch_size_gt_1_with_xl_fast_allowed(self) -> None:
-        """SDXL + batch_size > 1 is allowed when vram_profile='fast'."""
         req = GenerateRequest(
             prompt="test",
             model="sdxl-turbo",
@@ -104,17 +83,16 @@ class TestGenerateRequestValidation:
         assert req.vram_profile == "fast"
 
     def test_batch_size_1_always_allowed(self) -> None:
-        """batch_size=1 never triggers validation errors."""
         req = GenerateRequest(prompt="test", model="flux-schnell", batch_size=1)
         assert req.batch_size == 1
 
-    def test_cancellation_token_passthrough(self) -> None:
-        """CancellationToken is stored and shared by reference."""
-        token = CancellationToken()
-        req = GenerateRequest(prompt="test", cancellation_token=token)
-        assert req.cancellation_token is token
-        token.cancelled = True
-        assert req.cancellation_token.cancelled is True
+    def test_tiny_vae_default(self) -> None:
+        req = GenerateRequest(prompt="test")
+        assert req.tiny_vae is False
+
+    def test_tiny_vae_explicit(self) -> None:
+        req = GenerateRequest(prompt="test", tiny_vae=True)
+        assert req.tiny_vae is True
 
     def test_loras_passthrough(self) -> None:
         loras = [

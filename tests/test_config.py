@@ -11,7 +11,6 @@ import pytest
 
 from v_imagen_generator.config import (
     MODEL_DEFAULTS,
-    TORCH_DTYPE_MAP,
     ConfigLoader,
     ImagenGeneratorSettings,
 )
@@ -122,6 +121,21 @@ class TestConfigLoaderLoad:
             ConfigLoader.load("/nonexistent/config.json")
 
 
+class TestWorkflowProfiles:
+    def test_resolve_profile_by_family(self) -> None:
+        profile = ConfigLoader.resolve_workflow_profile(None, "illustrious_sdxl")
+        assert profile is not None
+        assert profile.name == "illustrious_default"
+        assert profile.width == 832
+        assert profile.height == 1216
+
+    def test_get_family_spec(self) -> None:
+        spec = ConfigLoader.get_family_spec("pony_sdxl")
+        assert spec is not None
+        assert spec.model_type == "sdxl"
+        assert spec.supports_clip_skip is True
+
+
 # ---------------------------------------------------------------------------
 # ConfigLoader.merge_json_cli
 # ---------------------------------------------------------------------------
@@ -153,18 +167,15 @@ class TestConfigLoaderMerge:
 
 
 # ---------------------------------------------------------------------------
-# TORCH_DTYPE_MAP
+# Torch dtype resolution
 # ---------------------------------------------------------------------------
 
 
-class TestTorchDtypeMap:
-    def test_mapping_values(self) -> None:
-        assert TORCH_DTYPE_MAP["fp16"] == "torch.float16"
-        assert TORCH_DTYPE_MAP["bf16"] == "torch.bfloat16"
-        assert TORCH_DTYPE_MAP["fp32"] == "torch.float32"
-
+class TestTorchDtypeResolution:
     def test_resolve_valid(self) -> None:
         assert ConfigLoader.resolve_torch_dtype("fp16") == "torch.float16"
+        assert ConfigLoader.resolve_torch_dtype("bf16") == "torch.bfloat16"
+        assert ConfigLoader.resolve_torch_dtype("fp32") == "torch.float32"
 
     def test_resolve_invalid_raises(self) -> None:
         with pytest.raises(ValueError, match="Unknown torch_dtype"):

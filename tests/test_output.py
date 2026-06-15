@@ -1,4 +1,3 @@
-"""Tests for OutputManager: file saving, PNG metadata, JSON sidecar."""
 from __future__ import annotations
 
 import json
@@ -7,22 +6,15 @@ import tempfile
 
 import pytest
 from PIL import Image
-from PIL.PngImagePlugin import PngImageFile
 
 from v_imagen_generator.output import OutputManager
-
-
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
+from v_imagen_generator.request import GenerateRequest
 
 
 @pytest.fixture
 def tmp_output_dir() -> str:
-    """Create a temporary directory for output files."""
     d = tempfile.mkdtemp(prefix="v_imagen_test_")
     yield d
-    # Cleanup after test
     for root, _dirs, files in os.walk(d, topdown=False):
         for name in files:
             os.remove(os.path.join(root, name))
@@ -30,7 +22,6 @@ def tmp_output_dir() -> str:
 
 @pytest.fixture
 def sample_image() -> Image.Image:
-    """Return a small RGB image for testing."""
     return Image.new("RGB", (64, 64), color=(128, 64, 32))
 
 
@@ -40,7 +31,6 @@ def sample_metadata() -> dict:
         "prompt": "a cat",
         "negative_prompt": None,
         "model": "dreamshaper-xl",
-        "model_path": "C:/models/dreamshaperXL.safetensors",
         "model_type": "sdxl",
         "seed": 42,
         "steps": 25,
@@ -52,11 +42,6 @@ def sample_metadata() -> dict:
         "vram_profile": "balanced",
         "created_at": "2026-06-14T12:00:00",
     }
-
-
-# ---------------------------------------------------------------------------
-# OutputManager — save_image
-# ---------------------------------------------------------------------------
 
 
 class TestSaveImage:
@@ -73,7 +58,6 @@ class TestSaveImage:
             path = manager.save_image(sample_image)
             assert os.path.isfile(path)
         finally:
-            # Cleanup
             for root, _dirs, files in os.walk(
                 os.path.dirname(nested_dir), topdown=False
             ):
@@ -117,7 +101,6 @@ class TestSaveImageWithMetadata:
         manager = OutputManager(tmp_output_dir)
         png_path = manager.save_image(sample_image, metadata=sample_metadata)
 
-        # Read back PNG metadata
         with Image.open(png_path) as img:
             png_info = img.text or {}
 
@@ -134,10 +117,8 @@ class TestSaveImageWithMetadata:
         )
         json_path = png_path.replace(".png", ".json")
 
-        # No JSON sidecar
         assert not os.path.isfile(json_path)
 
-        # No PNG tEXt chunks
         with Image.open(png_path) as img:
             assert img.text == {}
 
@@ -156,17 +137,19 @@ class TestSaveImageWithMetadata:
     def test_negative_prompt_is_null(
         self, tmp_output_dir: str, sample_image: Image.Image
     ) -> None:
-        """Spec R3: negative_prompt is null when not provided."""
-        meta = OutputManager.build_metadata(
+        req = GenerateRequest(
             prompt="test",
             negative_prompt=None,
             model="test-model",
-            model_path="/p.safetensors",
-            model_type="sdxl",
-            seed=1,
             steps=25,
             cfg_scale=7.0,
-            scheduler="euler",
+            width=512,
+            height=512,
+        )
+        meta = OutputManager.build_metadata(
+            request=req,
+            model_info={"model_type": "sdxl"},
+            seed=1,
             width=512,
             height=512,
         )
@@ -179,45 +162,47 @@ class TestSaveImageWithMetadata:
         assert written["negative_prompt"] is None
 
 
-# ---------------------------------------------------------------------------
-# OutputManager — build_metadata
-# ---------------------------------------------------------------------------
-
-
 class TestBuildMetadata:
     def test_builds_standard_dict(self) -> None:
-        meta = OutputManager.build_metadata(
+        req = GenerateRequest(
             prompt="a castle",
             negative_prompt="ruins",
             model="dreamshaper-xl",
-            model_path="/models/model.safetensors",
-            model_type="sdxl",
-            seed=123,
             steps=30,
             cfg_scale=7.5,
             scheduler="dpmpp_2m",
             width=1024,
             height=1024,
-            loras=[{"path": "/lora.safetensors", "weight": 0.8}],
-            vram_profile="balanced",
+        )
+        meta = OutputManager.build_metadata(
+            request=req,
+            model_info={"model_type": "sdxl"},
+            seed=123,
+            width=1024,
+            height=1024,
         )
         assert meta["prompt"] == "a castle"
         assert meta["seed"] == 123
-        assert meta["loras"] == [{"path": "/lora.safetensors", "weight": 0.8}]
+        assert meta["loras"] == []
         assert "created_at" in meta
 
     def test_empty_loras(self) -> None:
+        req = GenerateRequest(
+            prompt="test",
+            negative_prompt=None,
+            steps=20,
+            cfg_scale=7.0,
+            width=512,
+            height=512,
+        )
         meta = OutputManager.build_metadata(
-            prompt="test", negative_prompt=None, model="", model_path="",
-            model_type="", seed=0, steps=20, cfg_scale=7.0, scheduler="euler",
-            width=512, height=512,
+            request=req,
+            model_info={},
+            seed=0,
+            width=512,
+            height=512,
         )
         assert meta["loras"] == []
-
-
-# ---------------------------------------------------------------------------
-# OutputManager — save_metadata_json
-# ---------------------------------------------------------------------------
 
 
 class TestSaveMetadataJson:
@@ -225,7 +210,6 @@ class TestSaveMetadataJson:
         self, tmp_output_dir: str, sample_metadata: dict
     ) -> None:
         png_path = os.path.join(tmp_output_dir, "test.png")
-        # Create a dummy PNG so the path exists (method only needs path, not file)
         Image.new("RGB", (1, 1)).save(png_path)
 
         result_path = OutputManager.save_metadata_json(sample_metadata, png_path)

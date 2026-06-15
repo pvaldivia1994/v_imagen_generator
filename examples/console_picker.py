@@ -14,7 +14,6 @@ O desde la raíz del proyecto:
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import sys
@@ -22,7 +21,6 @@ import tempfile
 import uuid
 from pathlib import Path
 
-# Asegurar que el proyecto sea importable desde este script
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -31,14 +29,8 @@ from v_imagen_generator import (
     VImagenGenerator,
     GenerateRequest,
     LoraRequest,
-    ProgressEvent,
 )
 
-# ---------------------------------------------------------------------------
-# Config
-# ---------------------------------------------------------------------------
-
-import json
 
 CONFIG_PATH = PROJECT_ROOT / "config.json"
 try:
@@ -53,12 +45,7 @@ VAE_DIR = Path(_cfg.get("vaes_dir", "C:/_IA/ComfyUI/ComfyUI/models/vae"))
 OUTPUT_DIR = PROJECT_ROOT / _cfg.get("output_dir", ".output")
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 def scan_safetensors(directory: Path) -> list[Path]:
-    """Scan a directory for .safetensors files, return sorted."""
     if not directory.is_dir():
         print(f"  [!] Directorio no encontrado: {directory}")
         return []
@@ -70,24 +57,23 @@ def pick_item(
     label: str,
     allow_none: bool = False,
 ) -> Path | None:
-    """Show a numbered menu and let the user pick one item."""
     if not items:
         print(f"\n  [!] No hay archivos .safetensors en {label}.")
         return None if allow_none else None
 
-    print(f"\n┌─── {label} ───────────────────────────────")
+    print(f"\n--- {label} -----------------------------")
     for i, item in enumerate(items, 1):
-        name = item.stem  # sin extensión
+        name = item.stem
         size = item.stat().st_size / (1024**3)
-        print(f"│  {i:>2}. {name}")
-        print(f"│      {size:.1f} GB  › {item.parent.name}/{item.name}")
+        print(f"  {i:>2}. {name}")
+        print(f"      {size:.1f} GB  > {item.parent.name}/{item.name}")
     if allow_none:
-        print(f"│  {len(items) + 1}. <ninguno>")
-    print(f"└────────────────────────────────────────────")
+        print(f"  {len(items) + 1}. <ninguno>")
+    print("-----------------------------------------")
 
     while True:
         try:
-            choice = input(f"  Elegí (1-{len(items) + (1 if allow_none else 0)}): ").strip()
+            choice = input(f"  Elegi (1-{len(items) + (1 if allow_none else 0)}): ").strip()
             if not choice:
                 continue
             choice = int(choice)
@@ -95,26 +81,25 @@ def pick_item(
                 return items[choice - 1]
             if allow_none and choice == len(items) + 1:
                 return None
-            print(f"  Número inválido. Ingresá 1-{len(items) + (1 if allow_none else 0)}.")
+            print(f"  Numero invalido. Ingresa 1-{len(items) + (1 if allow_none else 0)}.")
         except ValueError:
-            print("  Ingresá un número.")
+            print("  Ingresa un numero.")
 
 
 def pick_loras(loras: list[Path]) -> list[LoraRequest]:
-    """Let the user pick 0, 1, or 2 LoRAs with weights."""
     if not loras:
         print("\n  [i] No hay LoRAs disponibles.")
         return []
 
     while True:
         try:
-            count = input("\n  ¿Cuántos LoRAs querés usar? (0-2): ").strip() or "0"
+            count = input("\n  Cuantos LoRAs queres usar? (0-2): ").strip() or "0"
             count = int(count)
             if 0 <= count <= 2:
                 break
             print("  Solo 0, 1 o 2.")
         except ValueError:
-            print("  Ingresá un número.")
+            print("  Ingresa un numero.")
 
     selected: list[LoraRequest] = []
     for i in range(count):
@@ -131,74 +116,60 @@ def pick_loras(loras: list[Path]) -> list[LoraRequest]:
                     break
                 print("  El peso debe estar entre 0.0 y 2.0.")
             except ValueError:
-                print("  Ingresá un número (ej: 0.8).")
+                print("  Ingresa un numero (ej: 0.8).")
         selected.append(LoraRequest(path=str(lora), weight=weight))
 
     return selected
 
 
-def on_progress(event: ProgressEvent) -> None:
-    """Print a compact progress bar."""
+def on_progress(step: int, total_steps: int, percent: float, message: str) -> None:
     bar_len = 30
-    filled = int(bar_len * event.percent / 100)
+    filled = int(bar_len * percent / 100)
     bar = "█" * filled + "░" * (bar_len - filled)
-    print(f"\r  [{bar}] {event.percent:3.0f}%  {event.message}", end="", flush=True)
+    print(f"\r  [{bar}] {percent:3.0f}%  {message}", end="", flush=True)
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
+def main() -> None:
+    print("+----------------------------------------+")
+    print("|  v_imagen_generator - Console Picker   |")
+    print("+----------------------------------------+")
 
-async def main() -> None:
-    print("╔══════════════════════════════════════════╗")
-    print("║   v_imagen_generator — Console Picker    ║")
-    print("╚══════════════════════════════════════════╝")
-
-    # --- Scan (una sola vez) ---
     checkpoints = scan_safetensors(CHECKPOINTS_DIR)
     loras = scan_safetensors(LORAS_DIR)
 
     if not checkpoints:
-        print(f"\n❌ No se encontraron checkpoints en:\n   {CHECKPOINTS_DIR}")
+        print(f"\nNo se encontraron checkpoints en:\n   {CHECKPOINTS_DIR}")
         print("   Asegurate de que la ruta existe y tiene archivos .safetensors.")
         sys.exit(1)
 
-    # --- Pick checkpoint (una sola vez) ---
     checkpoint = pick_item(checkpoints, "CHECKPOINTS")
     if checkpoint is None:
-        print("No se seleccionó ningún checkpoint.")
+        print("No se selecciono ningun checkpoint.")
         sys.exit(1)
-    print(f"\n  ✓ Checkpoint: {checkpoint.name}")
+    print(f"\n  Checkpoint: {checkpoint.name}")
 
-    # --- Detectar tipo de modelo ---
     size_gb = checkpoint.stat().st_size / (1024**3)
     name_lower = checkpoint.stem.lower()
     detected_type = "sdxl" if "xl" in name_lower or size_gb > 4.0 else "sd15"
-    print(f"     Tamaño: {size_gb:.1f} GB  |  Tipo detectado: {detected_type}")
+    print(f"     Tamano: {size_gb:.1f} GB  |  Tipo detectado: {detected_type}")
     model_type = input(f"  Tipo de modelo [sd15/sdxl] (default {detected_type}): ").strip() or detected_type
     while model_type not in ("sd15", "sdxl"):
-        model_type = input("  Tipo inválido. Elegí sd15 o sdxl: ").strip() or detected_type
+        model_type = input("  Tipo invalido. Elegi sd15 o sdxl: ").strip() or detected_type
 
-    # --- Pick LoRAs (una sola vez) ---
     selected_loras = pick_loras(loras)
     if selected_loras:
         for lr in selected_loras:
-            print(f"  ✓ LoRA: {Path(lr.path).stem} (peso: {lr.weight})")
+            print(f"  LoRA: {Path(lr.path).stem} (peso: {lr.weight})")
 
-    # --- VAE opcional ---
     vaes = scan_safetensors(VAE_DIR)
     selected_vae: Path | None = None
     if vaes:
         selected_vae = pick_item(vaes, "VAE (opcional)", allow_none=True)
         if selected_vae:
-            print(f"  ✓ VAE: {selected_vae.stem}")
+            print(f"  VAE: {selected_vae.stem}")
 
-    # --- Output dir ---
     output_dir = OUTPUT_DIR
     output_dir.mkdir(exist_ok=True)
-
-    # --- Build generator (una sola vez — el modelo queda cargado) ---
-    import tempfile
 
     config_data: dict = {
         "models_directory": str(CHECKPOINTS_DIR),
@@ -224,17 +195,15 @@ async def main() -> None:
 
         generator = VImagenGenerator.from_json(tmp_cfg)
 
-        # --- Mostrar CUDA status ---
         import torch
         cuda_avail = torch.cuda.is_available()
         device_name = torch.cuda.get_device_name(0) if cuda_avail else "CPU"
-        print(f"\n  ⚡ Dispositivo: {device_name}  |  CUDA: {'✅' if cuda_avail else '❌'}")
+        print(f"\n  Dispositivo: {device_name}  |  CUDA: {'ok' if cuda_avail else 'no'}")
 
     except Exception as e:
-        print(f"\n❌ Error al crear el generador: {e}")
+        print(f"\nError al crear el generador: {e}")
         sys.exit(1)
 
-    # --- Default params (se mantienen entre generaciones) ---
     default_steps = 20
     default_cfg = 7.0
     default_width = 512
@@ -248,17 +217,15 @@ async def main() -> None:
     default_resize = "fit"
     valid_samplers = ["ddim", "dpmpp_2m", "dpmpp_2m_sde", "dpmpp_sde", "euler", "euler_a", "heun", "unipc"]
 
-    # --- Loop de generación ---
     while True:
-        print("\n" + "─" * 55)
+        print("\n" + "-" * 55)
 
-        # --- Imagen de referencia (img2img) ---
         ref_image = None
-        ref_choice = input("\n  ¿Usar imagen de referencia? (s/N): ").strip().lower()
+        ref_choice = input("\n  Usar imagen de referencia? (s/N): ").strip().lower()
         if ref_choice in ("s", "si", "y", "yes"):
             ref_path = input("  Ruta de la imagen: ").strip().replace('"', "")
             while ref_path and not os.path.isfile(ref_path):
-                ref_path = input(f"  Archivo no encontrado. Ingresá la ruta correcta: ").strip().replace('"', "")
+                ref_path = input(f"  Archivo no encontrado. Ingresa la ruta correcta: ").strip().replace('"', "")
             if ref_path and os.path.isfile(ref_path):
                 ref_image = Path(ref_path)
 
@@ -271,17 +238,15 @@ async def main() -> None:
 
                 resize = input(f"  Resize mode [fit/crop/stretch/none] (default {default_resize}): ").strip() or default_resize
                 while resize not in ("fit", "crop", "stretch", "none"):
-                    resize = input("  Modo inválido. Elegí fit, crop, stretch o none: ").strip() or default_resize
+                    resize = input("  Modo invalido. Elegi fit, crop, stretch o none: ").strip() or default_resize
                 default_resize = resize
 
-        # --- Prompts (nuevos cada vez) ---
         prompt = input("\n  Prompt positivo: ").strip()
         while not prompt:
-            prompt = input("  El prompt no puede estar vacío: ").strip()
+            prompt = input("  El prompt no puede estar vacio: ").strip()
 
         negative = input("  Prompt negativo (opcional, Enter para omitir): ").strip() or None
 
-        # --- Params (con valores anteriores como default) ---
         while True:
             steps_str = input(f"  Steps (default {default_steps}): ").strip()
             if not steps_str:
@@ -290,7 +255,7 @@ async def main() -> None:
                 default_steps = int(steps_str)
                 break
             except ValueError:
-                print("  Ingresá un número entero.")
+                print("  Ingresa un numero entero.")
 
         while True:
             cfg_str = input(f"  CFG Scale (default {default_cfg}): ").strip()
@@ -300,20 +265,20 @@ async def main() -> None:
                 default_cfg = float(cfg_str)
                 break
             except ValueError:
-                print("  Ingresá un número (ej: 7.0).")
+                print("  Ingresa un numero (ej: 7.0).")
 
         while True:
-            w_str = input(f"  Resolución (default {default_width}x{default_height}): ").strip()
+            w_str = input(f"  Resolucion (default {default_width}x{default_height}): ").strip()
             if not w_str:
                 break
-            parts = w_str.lower().replace("×", "x").split("x")
+            parts = w_str.lower().replace("x", "x").split("x")
             if len(parts) == 2:
                 try:
                     default_width = max(64, int(parts[0]))
                     default_height = max(64, int(parts[1]))
                     break
                 except ValueError:
-                    print("  Formato inválido. Usá ancho x alto ej: 1024x1024")
+                    print("  Formato invalido. Usa ancho x alto ej: 1024x1024")
             elif len(parts) == 1:
                 try:
                     v = max(64, int(parts[0]))
@@ -321,22 +286,22 @@ async def main() -> None:
                     default_height = v
                     break
                 except ValueError:
-                    print("  Ingresá un número.")
+                    print("  Ingresa un numero.")
             else:
-                print("  Formato inválido. Usá ancho x alto ej: 1024x1024")
+                print("  Formato invalido. Usa ancho x alto ej: 1024x1024")
 
         sampler = input(f"  Sampler {valid_samplers} (default {default_sampler}): ").strip() or default_sampler
         while sampler not in valid_samplers:
-            sampler = input(f"  Sampler inválido. Elegí entre {valid_samplers}: ").strip() or default_sampler
+            sampler = input(f"  Sampler invalido. Elegi entre {valid_samplers}: ").strip() or default_sampler
         default_sampler = sampler
 
         valid_schedules = ["normal", "simple", "karras", "exponential", "beta", "sgm_uniform"]
         sched = input(f"  Schedule {valid_schedules} (default {default_sched}): ").strip() or default_sched
         while sched not in valid_schedules:
-            sched = input(f"  Schedule inválido. Elegí entre {valid_schedules}: ").strip() or default_sched
+            sched = input(f"  Schedule invalido. Elegi entre {valid_schedules}: ").strip() or default_sched
         default_sched = sched
 
-        clip_str = input(f"  CLIP stop_at_layer (0=ninguno, -1=última, -2=saltea 1... -24=primera, default {default_clip_skip}): ").strip()
+        clip_str = input(f"  CLIP stop_at_layer (0=ninguno, -1=ultima, -2=saltea 1... -24=primera, default {default_clip_skip}): ").strip()
         if clip_str:
             try:
                 val = int(clip_str)
@@ -347,41 +312,35 @@ async def main() -> None:
             except ValueError:
                 pass
 
-        # --- Batch limit según modelo ---
         max_batch = 4 if model_type == "sd15" else 1
         if model_type == "sdxl" and default_batch > 1:
             default_batch = 1
-            print(f"  ⚠️ SDXL: batch limitado a 1 para evitar OOM en RTX 3050")
+            print(f"  SDXL: batch limitado a 1 para evitar OOM en RTX 3050")
 
         while True:
-            hint = f" (máx {max_batch} para {model_type})" if max_batch > 1 else ""
-            batch_str = input(f"  Cantidad de imágenes (default {default_batch}){hint}: ").strip()
+            hint = f" (max {max_batch} para {model_type})" if max_batch > 1 else ""
+            batch_str = input(f"  Cantidad de imagenes (default {default_batch}){hint}: ").strip()
             if not batch_str:
                 break
             try:
                 val = int(batch_str)
                 if val > max_batch:
-                    print(f"  ⚠️ Máximo {max_batch} para {model_type} (VRAM). Usando {max_batch}.")
+                    print(f"  Maximo {max_batch} para {model_type} (VRAM). Usando {max_batch}.")
                     default_batch = max_batch
                 else:
                     default_batch = max(1, val)
                 break
             except ValueError:
-                print("  Ingresá un número entero.")
+                print("  Ingresa un numero entero.")
 
         valid_profiles = ["balanced", "fast"]
-        profile = input(
-            f"  Perfil VRAM {valid_profiles} (default {default_profile}): "
-        ).strip() or default_profile
+        profile = input(f"  Perfil VRAM {valid_profiles} (default {default_profile}): ").strip() or default_profile
         while profile not in valid_profiles:
-            profile = input(
-                f"  Perfil inválido. Elegí entre {valid_profiles}: "
-            ).strip() or default_profile
+            profile = input(f"  Perfil invalido. Elegi entre {valid_profiles}: ").strip() or default_profile
         default_profile = profile
 
-        # --- Generate ---
         guid = str(uuid.uuid4())
-        print(f"\n  Generando {guid}.png …")
+        print(f"\n  Generando {guid}.png ...")
 
         request = GenerateRequest(
             prompt=prompt,
@@ -412,29 +371,27 @@ async def main() -> None:
 
         try:
             print()
-            result = await generator.generate_once(request, on_progress=on_progress)
+            result = generator.generate(request, on_progress=on_progress)
             print()
 
             if result.images:
                 for img in result.images:
-                    print(f"\n✅ {img.path}")
+                    print(f"\n{img.path}")
                     print(f"   Seed: {img.seed}  |  {img.width}x{img.height}")
                 print(f"   Tiempo total: {result.elapsed_seconds:.1f}s")
             else:
-                print("\n⚠️  La generación no produjo imágenes.")
+                print("\nLa generacion no produjo imagenes.")
 
         except Exception as e:
-            print(f"\n❌ Error: {e}")
+            print(f"\nError: {e}")
 
-        # --- ¿Otra? ---
-        again = input("\n  ¿Generar otra imagen? (s/N): ").strip().lower()
+        again = input("\n  Generar otra imagen? (s/N): ").strip().lower()
         if again not in ("s", "si", "y", "yes"):
             break
 
-    # --- Cleanup ---
-    print("\n  Liberando modelo de VRAM…")
-    await generator.unload_model()
-    print("  ¡Hasta luego! 👋")
+    print("\n  Liberando modelo de VRAM...")
+    generator.unload_model()
+    print("  Hasta luego!")
 
     if tmp_cfg:
         try:
@@ -444,4 +401,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

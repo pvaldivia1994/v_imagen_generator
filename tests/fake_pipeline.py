@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+import torch
 from PIL import Image
 
 
@@ -43,6 +44,44 @@ class FakePipelineResult:
     """Placeholder for safety-checker output (always ``[False]``)."""
 
 
+class _FakeTokenizer:
+    """Whitespace tokenizer used by FakePipeline for prompt chunking tests."""
+
+    model_max_length = 77
+
+    def num_special_tokens_to_add(self, pair: bool = False) -> int:
+        return 2
+
+    def tokenize(self, text: str) -> List[str]:
+        return text.split()
+
+    def __call__(
+        self,
+        text: str,
+        add_special_tokens: bool = True,
+        truncation: bool = False,
+        max_length: Optional[int] = None,
+        return_tensors: Optional[str] = None,
+        **kwargs,
+    ) -> Dict[str, List[int]]:
+        words = self.tokenize(text)
+        token_ids = list(range(1, len(words) + 1))
+        if truncation and max_length is not None:
+            token_ids = token_ids[:max_length]
+        if add_special_tokens:
+            token_ids = [0] + token_ids + [0]
+        return {"input_ids": token_ids}
+
+    def decode(
+        self,
+        token_ids: List[int],
+        skip_special_tokens: bool = True,
+        clean_up_tokenization_spaces: bool = False,
+    ) -> str:
+        filtered = [str(token_id) for token_id in token_ids if not skip_special_tokens or token_id != 0]
+        return " ".join(filtered)
+
+
 # ---------------------------------------------------------------------------
 # FakePipeline
 # ---------------------------------------------------------------------------
@@ -63,6 +102,9 @@ class FakePipeline:
         # Accept and ignore extra kwargs (torch_dtype, safety_checker, etc.)
         # that real pipeline classes receive during loading.
         self.model_type = model_type
+        self.tokenizer = _FakeTokenizer()
+        self.tokenizer_2 = _FakeTokenizer()
+        self._execution_device = torch.device("cpu")
         self.scheduler = None
         self.vae = None
 
@@ -71,6 +113,9 @@ class FakePipeline:
         self.unload_lora_count: int = 0
         self.loaded_loras: List[Dict[str, Any]] = []
         self.set_adapter_calls: List[Dict[str, Any]] = []
+        self.attention_slicing_enabled: int = 0
+        self.vae_slicing_enabled: int = 0
+        self.cpu_offload_enabled: int = 0
 
         # Config simulation (needed by scheduler.from_config).
         # Use a dict so that real SchedulerClass.from_config() can
@@ -89,6 +134,49 @@ class FakePipeline:
             (),
             {"config": dict(self._scheduler_config)},
         )()
+
+    def encode_prompt(
+        self,
+        prompt: str,
+        prompt_2: Optional[str] = None,
+        device=None,
+        num_images_per_prompt: int = 1,
+        do_classifier_free_guidance: bool = True,
+        negative_prompt: Optional[str] = None,
+        negative_prompt_2: Optional[str] = None,
+        prompt_embeds=None,
+        negative_prompt_embeds=None,
+        pooled_prompt_embeds=None,
+        negative_pooled_prompt_embeds=None,
+        lora_scale: float | None = None,
+        clip_skip: int | None = None,
+    ):
+        """Return deterministic fake embeddings with SD15/SDXL-like shapes."""
+        is_sdxl = (
+            prompt_2 is not None
+            or negative_prompt_2 is not None
+            or pooled_prompt_embeds is not None
+        )
+        hidden = 8 if is_sdxl else 4
+        seq_len = max(2, len(self.tokenizer.tokenize(prompt)) + 2)
+        neg_seq_len = max(2, len(self.tokenizer.tokenize(negative_prompt or "")) + 2)
+
+        def _make(seq: int, fill: float) -> torch.Tensor:
+            tensor = torch.full((1, seq, hidden), fill, dtype=torch.float32)
+            return tensor.repeat(num_images_per_prompt, 1, 1)
+
+        pos = _make(seq_len, 1.0)
+        neg = _make(neg_seq_len, -1.0) if do_classifier_free_guidance else None
+        pooled = torch.full((num_images_per_prompt, hidden), 0.5, dtype=torch.float32)
+        neg_pooled = (
+            torch.full((num_images_per_prompt, hidden), -0.5, dtype=torch.float32)
+            if do_classifier_free_guidance
+            else None
+        )
+
+        if is_sdxl:
+            return pos, neg, pooled, neg_pooled
+        return pos, neg
 
     def __call__(
         self,
@@ -159,13 +247,13 @@ class FakePipeline:
     # ------------------------------------------------------------------
 
     def enable_attention_slicing(self) -> None:
-        pass
+        self.attention_slicing_enabled += 1
 
     def enable_vae_slicing(self) -> None:
-        pass
+        self.vae_slicing_enabled += 1
 
     def enable_model_cpu_offload(self) -> None:
-        pass
+        self.cpu_offload_enabled += 1
 
     def to(self, device: str) -> None:
         pass

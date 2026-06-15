@@ -126,6 +126,24 @@ class TestPipelineKey:
         assert k1 != k2
 
 
+class TestFamilyResolution:
+    def test_model_family_passthrough(self, mock_settings: SimpleNamespace) -> None:
+        mm = ModelManager(mock_settings)
+        req = GenerateRequest(
+            prompt="test",
+            model_path="/models/anything.safetensors",
+            model_family="illustrious_sdxl",
+        )
+        family = mm._resolve_model_family(req, req.model_path, mock_settings)
+        assert family == "illustrious_sdxl"
+
+    def test_pony_filename_maps_to_family(self, mock_settings: SimpleNamespace) -> None:
+        mm = ModelManager(mock_settings)
+        req = GenerateRequest(prompt="test", model_path="/models/PonyMix.safetensors")
+        family = mm._resolve_model_family(req, req.model_path, mock_settings)
+        assert family == "pony_sdxl"
+
+
 # ---------------------------------------------------------------------------
 # Cache hit / miss
 # ---------------------------------------------------------------------------
@@ -202,6 +220,40 @@ class TestCacheHitMiss:
         p2 = mm.get_pipeline(req, mock_settings)
 
         assert p1 is not p2
+
+
+class TestVramProfiles:
+    def test_balanced_does_not_enable_slicing(
+        self, mock_settings: SimpleNamespace, file_exists: None
+    ) -> None:
+        """Balanced should stay close to ComfyUI speed and avoid slicing."""
+        mm = ModelManager(mock_settings)
+        req = GenerateRequest(
+            prompt="test",
+            model_path="/model.safetensors",
+            vram_profile="balanced",
+        )
+
+        pipe = mm.get_pipeline(req, mock_settings)
+        assert getattr(pipe, "attention_slicing_enabled", 0) == 0
+        assert getattr(pipe, "vae_slicing_enabled", 0) == 0
+        assert getattr(pipe, "cpu_offload_enabled", 0) == 0
+
+    def test_low_enables_slicing_and_offload(
+        self, mock_settings: SimpleNamespace, file_exists: None
+    ) -> None:
+        """Low VRAM mode should still use the slower memory-saving path."""
+        mm = ModelManager(mock_settings)
+        req = GenerateRequest(
+            prompt="test",
+            model_path="/model.safetensors",
+            vram_profile="low",
+        )
+
+        pipe = mm.get_pipeline(req, mock_settings)
+        assert getattr(pipe, "attention_slicing_enabled", 0) >= 1
+        assert getattr(pipe, "vae_slicing_enabled", 0) >= 1
+        assert getattr(pipe, "cpu_offload_enabled", 0) == 0
 
 
 # ---------------------------------------------------------------------------

@@ -33,6 +33,7 @@ from diffusers import (
     UniPCMultistepScheduler,
 )
 
+from v_imagen_generator.config import ConfigLoader
 from v_imagen_generator.request import GenerateRequest, GenerationMode, LoraRequest
 
 logger = logging.getLogger(__name__)
@@ -87,10 +88,10 @@ class PipelineKey:
 
     model_path: str
     model_type: str
-    mode: str
     precision: str
     vram_profile: str
     tiny_vae: bool
+    mode: str = "text_to_image"
     vae_path: str = ""
 
 
@@ -130,6 +131,10 @@ class ModelManager:
         self._current_schedule: str = "normal"
         self._current_loras: List[LoraRequest] = []
         self._current_model_type: Optional[str] = None
+        self._current_model_family: Optional[str] = None
+        self._current_workflow_profile: Optional[str] = None
+        self._current_family_supported: bool = True
+        self._current_family_reason: Optional[str] = None
 
     # ------------------------------------------------------------------
     # Public API
@@ -145,6 +150,11 @@ class ModelManager:
         """Model type of the currently loaded pipeline (e.g. ``"sdxl"``)."""
         return self._current_model_type
 
+    @property
+    def current_model_family(self) -> Optional[str]:
+        """More specific family label (e.g. ``"illustrious_sdxl"``)."""
+        return self._current_model_family
+
     def get_pipeline(
         self,
         request: GenerateRequest,
@@ -157,7 +167,14 @@ class ModelManager:
         Scheduler and LoRA differences are handled via in-place hot-swap.
         """
         model_path = self._resolve_model_path(request, settings)
+        model_family = self._resolve_model_family(request, model_path, settings)
         model_type = self._resolve_model_type(request, model_path, settings)
+        family_spec = ConfigLoader.get_family_spec(model_family)
+        if family_spec is not None and not family_spec.supported:
+            raise RuntimeError(
+                family_spec.unsupported_reason
+                or f"Model family {model_family!r} is not supported in this installation."
+            )
         precision = settings.torch_dtype
         vram_profile = request.vram_profile
         tiny_vae = getattr(request, "tiny_vae", False)
@@ -191,9 +208,15 @@ class ModelManager:
                 sampler_name=request.sampler,
                 schedule=request.scheduler,
                 loras=request.loras or [],
+                model_family=model_family,
+                workflow_profile=request.workflow_profile,
             )
             self.current_key = key
             self._current_model_type = model_type
+            self._current_model_family = model_family
+            self._current_workflow_profile = request.workflow_profile
+            self._current_family_supported = family_spec.supported if family_spec else True
+            self._current_family_reason = family_spec.unsupported_reason if family_spec else None
             self._current_sampler = request.sampler
             self._current_schedule = request.scheduler
             self._current_loras = list(request.loras) if request.loras else []
@@ -204,6 +227,11 @@ class ModelManager:
                 self._apply_sampler(self.pipeline, request.sampler, request.scheduler)
                 self._current_sampler = request.sampler
                 self._current_schedule = request.scheduler
+
+            self._current_model_family = model_family
+            self._current_workflow_profile = request.workflow_profile
+            self._current_family_supported = family_spec.supported if family_spec else True
+            self._current_family_reason = family_spec.unsupported_reason if family_spec else None
 
             incoming_loras = list(request.loras) if request.loras else []
             if incoming_loras != self._current_loras:
@@ -224,8 +252,13 @@ class ModelManager:
             "loaded": True,
             "model_path": self.current_key.model_path if self.current_key else None,
             "model_type": self._current_model_type,
+            "model_family": self._current_model_family,
+            "workflow_profile": self._current_workflow_profile,
+            "family_supported": self._current_family_supported,
+            "family_reason": self._current_family_reason,
             "sampler": self._current_sampler,
             "schedule": self._current_schedule,
+            "scheduler": self._current_schedule,
             "loras": [{"path": l.path, "weight": l.weight} for l in self._current_loras],
         }
 
@@ -277,7 +310,7 @@ class ModelManager:
 
         # --- torch.cuda.is_available() (Python-level) --------------------
         try:
-            if torch.cuda.is_available():
+            if getattr(torch, "cuda", None) is not None and torch.cuda.is_available():
                 info["torch_cuda"] = True
                 info["available"] = True
                 if not info["nvidia_smi"]:
@@ -295,36 +328,22 @@ class ModelManager:
 
     @staticmethod
     def _check_cuda_or_warn() -> bool:
-        """Check CUDA and warn if the user has hardware but CPU-only torch.
-
-        Returns ``True`` if CUDA is usable, ``False`` otherwise.
-        """
         cuda = ModelManager._detect_cuda()
 
         if cuda["available"] and cuda["torch_cuda"]:
-            return True  # all good
+            return True
 
         if cuda["available"] and not cuda["torch_cuda"]:
             logger.warning(
-                "╔══════════════════════════════════════════════════════════════╗\n"
-                "║  NVIDIA GPU detectada: %s (%s GB VRAM)              ║\n"
-                "║  pero PyTorch NO ve CUDA.                                     ║\n"
-                "║                                                              ║\n"
-                "║  Instalaste PyTorch sin CUDA. Reinstalalo con:                ║\n"
-                "║                                                              ║\n"
-                "║    pip install torch==2.5.1+cu124                             ║\n"
-                "║    --index-url https://download.pytorch.org/whl/cu124         ║\n"
-                "║                                                              ║\n"
-                "║  Tu versión actual: %s (tag: %s)              ║\n"
-                "╚══════════════════════════════════════════════════════════════╝",
+                "NVIDIA GPU detected: %s (%s GB VRAM) "
+                "but PyTorch does not see CUDA. "
+                "Reinstall PyTorch with CUDA support.",
                 cuda["gpu_name"],
                 cuda["vram_total_gb"],
-                torch.__version__,
-                getattr(torch, "_64", ""),
             )
             return False
 
-        logger.warning("CUDA not available — falling back to CPU (very slow)")
+        logger.warning("CUDA not available - falling back to CPU (very slow)")
         return False
 
     # ------------------------------------------------------------------
@@ -343,6 +362,8 @@ class ModelManager:
         sampler_name: str,
         schedule: str,
         loras: List[LoraRequest],
+        model_family: str,
+        workflow_profile: Optional[str],
     ):
         """Load a new pipeline from *model_path*.
 
@@ -376,13 +397,21 @@ class ModelManager:
         # --- Pipeline class -----------------------------------------
         # --- Pipeline class según modelo y modo ---------------------
         pipe_cls = self._get_pipeline_class(model_type, mode)
+        family_spec = ConfigLoader.get_family_spec(model_family)
         logger.info(
-            "Loading %s %s from %s (dtype=%s)",
+            "Loading %s/%s %s from %s (dtype=%s)",
+            model_family,
             model_type,
             mode.value,
             model_path,
             torch_dtype,
         )
+
+        if family_spec is not None and not family_spec.supported:
+            raise RuntimeError(
+                family_spec.unsupported_reason
+                or f"Model family {model_family!r} is not supported in this installation."
+            )
 
         # --- Load ---------------------------------------------------
         try:
@@ -424,21 +453,7 @@ class ModelManager:
                 f"Failed to load model from {model_path}: {exc}"
             ) from exc
 
-        # --- Tiny VAE -----------------------------------------------
-        if tiny_vae:
-            tiny_repo = TINY_VAE_MAP.get(model_type)
-            if tiny_repo:
-                try:
-                    pipe.vae = AutoencoderTiny.from_pretrained(
-                        tiny_repo, torch_dtype=torch_dtype
-                    )
-                    logger.info("Tiny VAE loaded: %s", tiny_repo)
-                except Exception as exc:
-                    logger.warning(
-                        "Failed to load Tiny VAE %s: %s", tiny_repo, exc
-                    )
-
-        # --- External VAE (overrides Tiny VAE if both set) ----------
+        # --- External VAE (takes precedence over embedded or tiny) --
         if vae_path and os.path.isfile(vae_path):
             try:
                 from diffusers import AutoencoderKL
@@ -451,7 +466,7 @@ class ModelManager:
                     "Failed to load external VAE %s: %s", vae_path, exc
                 )
 
-        # --- Tiny VAE (solo si no hay external VAE) ------------------
+        # --- Tiny VAE (only if no external VAE) ---------------------
         if tiny_vae and not (vae_path and os.path.isfile(vae_path)):
             tiny_repo = TINY_VAE_MAP.get(model_type)
             if tiny_repo:
@@ -466,18 +481,69 @@ class ModelManager:
                     )
 
         # --- VRAM profile -------------------------------------------
-        if vram_profile in ("balanced", "low"):
-            pipe.enable_attention_slicing()
-            # enable_vae_slicing() deprecated since diffusers 0.30 → use vae.enable_slicing()
-            try:
-                pipe.vae.enable_slicing()
-            except AttributeError:
-                pipe.enable_vae_slicing()  # fallback for older diffusers
+        # Keep balanced as close to ComfyUI speed as possible.
+        # Only low VRAM mode should enable the slower slicing/offload path.
+        _cuda_ok = False
+        try:
+            _cuda_ok = torch.cuda.is_available()
+        except Exception:
+            pass
+        if _cuda_ok:
+            def _apply_channels_last(module: Any, label: str) -> None:
+                try:
+                    if module is None:
+                        return
+                    module.to(memory_format=torch.channels_last)
+                    logger.info("CUDA: %s moved to channels_last", label)
+                except Exception as exc:
+                    logger.info("CUDA: %s channels_last not applied (%s)", label, exc)
 
-        if torch.cuda.is_available():
+            def _set_eval_and_no_grad(module: Any, label: str) -> None:
+                try:
+                    if module is None:
+                        return
+                    if hasattr(module, "eval"):
+                        module.eval()
+                    if hasattr(module, "requires_grad_"):
+                        module.requires_grad_(False)
+                    logger.info("CUDA: %s set to eval/no_grad", label)
+                except Exception as exc:
+                    logger.info("CUDA: %s eval/no_grad not applied (%s)", label, exc)
+
             if vram_profile == "fast":
                 # Everything on GPU, no offload
                 pipe.to("cuda")
+                _set_eval_and_no_grad(getattr(pipe, "unet", None), "unet")
+                _set_eval_and_no_grad(getattr(pipe, "vae", None), "vae")
+                _set_eval_and_no_grad(getattr(pipe, "text_encoder", None), "text_encoder")
+                _set_eval_and_no_grad(getattr(pipe, "text_encoder_2", None), "text_encoder_2")
+                _apply_channels_last(getattr(pipe, "unet", None), "unet")
+                _apply_channels_last(getattr(pipe, "vae", None), "vae")
+                # Opt-in speedups where available.
+                try:
+                    pipe.enable_xformers_memory_efficient_attention()
+                    logger.info("CUDA: xFormers attention enabled (fast profile)")
+                except Exception as exc:
+                    logger.info("CUDA: xFormers not enabled (%s)", exc)
+                try:
+                    if hasattr(pipe, "fuse_qkv_projections"):
+                        pipe.fuse_qkv_projections()
+                        logger.info("CUDA: QKV projections fused (fast profile)")
+                except Exception as exc:
+                    logger.info("CUDA: QKV fusion not available (%s)", exc)
+                try:
+                    if hasattr(torch.backends, "cuda"):
+                        torch.backends.cuda.enable_flash_sdp(True)
+                        torch.backends.cuda.enable_mem_efficient_sdp(True)
+                        torch.backends.cuda.enable_math_sdp(False)
+                        logger.info(
+                            "CUDA: PyTorch SDPA tuned (flash=%s, mem_efficient=%s, math=%s)",
+                            True,
+                            True,
+                            False,
+                        )
+                except Exception as exc:
+                    logger.info("CUDA: SDPA tuning not fully available (%s)", exc)
                 # Extra CUDA speed tweaks
                 if precision == "fp16":
                     if hasattr(torch.backends.cuda, "matmul") and hasattr(
@@ -491,12 +557,34 @@ class ModelManager:
                             torch.__version__,
                         )
                 torch.set_float32_matmul_precision("high")
+                try:
+                    torch.backends.cudnn.benchmark = True
+                except Exception:
+                    pass
+                try:
+                    if hasattr(torch.backends.cuda, "matmul"):
+                        torch.backends.cuda.matmul.allow_tf32 = True
+                except Exception:
+                    pass
                 logger.info("CUDA: float32 matmul precision = high (fast profile)")
-            elif vram_profile == "low":
-                pipe.enable_model_cpu_offload()
-            else:  # balanced
-                # Slicing enabled + move to GPU (no offload)
+            elif vram_profile == "balanced":
                 pipe.to("cuda")
+                _set_eval_and_no_grad(getattr(pipe, "unet", None), "unet")
+                _set_eval_and_no_grad(getattr(pipe, "vae", None), "vae")
+            elif vram_profile == "low":
+                pipe.enable_attention_slicing()
+                # enable_vae_slicing() deprecated since diffusers 0.30 → use vae.enable_slicing()
+                try:
+                    pipe.vae.enable_slicing()
+                except AttributeError:
+                    pipe.enable_vae_slicing()  # fallback for older diffusers
+                pipe.enable_model_cpu_offload()
+        elif vram_profile == "low":
+            pipe.enable_attention_slicing()
+            try:
+                pipe.vae.enable_slicing()
+            except AttributeError:
+                pipe.enable_vae_slicing()
 
         # --- Sampler / Schedule (skip for FLUX) ----------------------
         if model_type != "flux":
@@ -505,13 +593,39 @@ class ModelManager:
         # --- LoRAs --------------------------------------------------
         self._apply_loras(pipe, loras)
 
+        def _component_device(component: Any) -> str:
+            try:
+                if component is None:
+                    return "none"
+                if hasattr(component, "device"):
+                    return str(component.device)
+                params = getattr(component, "parameters", None)
+                if callable(params):
+                    first_param = next(component.parameters(), None)
+                    if first_param is not None:
+                        return str(first_param.device)
+            except Exception:
+                pass
+            return "unknown"
+
         elapsed = time.time() - t0
         logger.info("Model loaded in %.2fs", elapsed)
+        logger.info(
+            "Pipeline devices | unet=%s | text_encoder=%s | text_encoder_2=%s | vae=%s | scheduler=%s",
+            _component_device(getattr(pipe, "unet", None)),
+            _component_device(getattr(pipe, "text_encoder", None)),
+            _component_device(getattr(pipe, "text_encoder_2", None)),
+            _component_device(getattr(pipe, "vae", None)),
+            type(getattr(pipe, "scheduler", None)).__name__ if getattr(pipe, "scheduler", None) else "none",
+        )
 
-        if torch.cuda.is_available():
-            allocated = torch.cuda.memory_allocated() / 1024**3
-            total = torch.cuda.get_device_properties(0).total_memory / 1024**3
-            logger.info("VRAM: %.2fGB / %.2fGB", allocated, total)
+        try:
+            if torch.cuda.is_available():
+                allocated = torch.cuda.memory_allocated() / 1024**3
+                total = torch.cuda.get_device_properties(0).total_memory / 1024**3
+                logger.info("VRAM: %.2fGB / %.2fGB", allocated, total)
+        except Exception:
+            pass
 
         return pipe
 
@@ -569,15 +683,10 @@ class ModelManager:
         if req_type and req_type != "auto":
             return req_type
 
-        # Common named model families that should be treated as SDXL.
-        hint_sources = [
-            getattr(request, "model", "") or "",
-            os.path.basename(model_path) if model_path else "",
-            model_path or "",
-        ]
-        hint = " ".join(hint_sources).lower()
-        if "illustrious" in hint:
-            return "sdxl"
+        family = self._resolve_model_family(request, model_path, settings)
+        family_spec = ConfigLoader.get_family_spec(family)
+        if family_spec is not None:
+            return family_spec.model_type
 
         # Check settings.models entry for the resolved model name
         if request.model and settings and hasattr(settings, "models"):
@@ -587,6 +696,40 @@ class ModelManager:
 
         # Auto-detect
         return self._detect_type(model_path)
+
+    def _resolve_model_family(
+        self,
+        request: GenerateRequest,
+        model_path: str,
+        settings: Any,
+    ) -> str:
+        """Determine a more specific model family from request, settings, or heuristics."""
+        req_family = getattr(request, "model_family", None)
+        if req_family:
+            return req_family
+
+        if request.model and settings and hasattr(settings, "models"):
+            entry = settings.models.get(request.model)
+            if isinstance(entry, dict):
+                family = entry.get("family")
+                if family:
+                    return family
+
+        hint_sources = [
+            getattr(request, "model", "") or "",
+            os.path.basename(model_path) if model_path else "",
+            model_path or "",
+        ]
+        hint = " ".join(hint_sources).lower()
+        if "illustrious" in hint:
+            return "illustrious_sdxl"
+        if "pony" in hint:
+            return "pony_sdxl"
+        if "zimage" in hint:
+            return "zimage_turbo"
+        if "sdxl" in hint or "xl" in hint:
+            return "sdxl"
+        return "sd15"
 
     # ------------------------------------------------------------------
     # Internal: model type auto-detection
@@ -712,6 +855,13 @@ class ModelManager:
         SD 1.5 → StableDiffusionPipeline / StableDiffusionImg2ImgPipeline
         SDXL   → StableDiffusionXLPipeline / StableDiffusionXLImg2ImgPipeline
         """
+        if model_type in PIPELINE_MAP:
+            base_cls = PIPELINE_MAP[model_type]
+            if mode == GenerationMode.IMAGE_TO_IMAGE:
+                if model_type == "sdxl":
+                    return StableDiffusionXLImg2ImgPipeline
+                return StableDiffusionImg2ImgPipeline
+            return base_cls
         if mode == GenerationMode.IMAGE_TO_IMAGE:
             if model_type == "sdxl":
                 return StableDiffusionXLImg2ImgPipeline
@@ -809,8 +959,15 @@ class ModelManager:
         self._current_schedule = "normal"
         self._current_loras = []
         self._current_model_type = None
+        self._current_model_family = None
+        self._current_workflow_profile = None
+        self._current_family_supported = True
+        self._current_family_reason = None
         gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-            torch.cuda.synchronize()
-            logger.debug("GPU memory cleared")
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                torch.cuda.synchronize()
+                logger.debug("GPU memory cleared")
+        except Exception:
+            pass

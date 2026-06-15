@@ -12,18 +12,6 @@ from typing import Any, Dict, Optional
 
 
 # ---------------------------------------------------------------------------
-# torch.dtype mapping (string → actual torch dtype)
-# ---------------------------------------------------------------------------
-
-TORCH_DTYPE_MAP: Dict[str, str] = {
-    "fp16": "torch.float16",
-    "bf16": "torch.bfloat16",
-    "fp32": "torch.float32",
-}
-"""Maps config ``torch_dtype`` strings to their ``torch.dtype`` equivalents."""
-
-
-# ---------------------------------------------------------------------------
 # Defaults per model type
 # ---------------------------------------------------------------------------
 
@@ -48,6 +36,183 @@ MODEL_DEFAULTS: Dict[str, Dict[str, Any]] = {
     },
 }
 """Fallback generation parameters keyed by model type."""
+
+
+# ---------------------------------------------------------------------------
+# Workflow profiles and model families
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class WorkflowProfile:
+    """A ComfyUI-like generation profile for a model family."""
+
+    name: str
+    family: str
+    model_type: str
+    width: int
+    height: int
+    steps: int
+    cfg_scale: float
+    sampler: str
+    scheduler: str
+    stop_at_clip_layer: int
+    vram_profile: str
+    default_negative_prompt: Optional[str] = None
+    preferred_vae: Optional[str] = None
+    source: str = "project_default"
+
+
+@dataclass(frozen=True)
+class ModelFamilySpec:
+    """Capability description for a checkpoint family."""
+
+    family: str
+    model_type: str
+    pipeline: str
+    supports_single_file: bool
+    supports_lora: bool
+    supports_external_vae: bool
+    supports_negative_prompt: bool
+    supports_clip_skip: bool
+    supported: bool = True
+    unsupported_reason: Optional[str] = None
+
+
+WORKFLOW_PROFILES: Dict[str, WorkflowProfile] = {
+    "sd15_default": WorkflowProfile(
+        name="sd15_default",
+        family="sd15",
+        model_type="sd15",
+        width=512,
+        height=512,
+        steps=25,
+        cfg_scale=7.5,
+        sampler="euler",
+        scheduler="euler",
+        stop_at_clip_layer=0,
+        vram_profile="balanced",
+    ),
+    "sdxl_default": WorkflowProfile(
+        name="sdxl_default",
+        family="sdxl",
+        model_type="sdxl",
+        width=1024,
+        height=1024,
+        steps=25,
+        cfg_scale=7.0,
+        sampler="dpmpp_2m",
+        scheduler="normal",
+        stop_at_clip_layer=-1,
+        vram_profile="balanced",
+    ),
+    "illustrious_default": WorkflowProfile(
+        name="illustrious_default",
+        family="illustrious_sdxl",
+        model_type="sdxl",
+        width=832,
+        height=1216,
+        steps=20,
+        cfg_scale=6.5,
+        sampler="dpmpp_2m",
+        scheduler="normal",
+        stop_at_clip_layer=-1,
+        vram_profile="balanced",
+        source="comfyui_reference",
+    ),
+    "pony_default": WorkflowProfile(
+        name="pony_default",
+        family="pony_sdxl",
+        model_type="sdxl",
+        width=1024,
+        height=1024,
+        steps=25,
+        cfg_scale=6.0,
+        sampler="dpmpp_2m",
+        scheduler="karras",
+        stop_at_clip_layer=-1,
+        vram_profile="balanced",
+        source="model_card",
+    ),
+    "zimage_turbo_default": WorkflowProfile(
+        name="zimage_turbo_default",
+        family="zimage_turbo",
+        model_type="zimage",
+        width=1024,
+        height=1024,
+        steps=8,
+        cfg_scale=1.0,
+        sampler="euler",
+        scheduler="normal",
+        stop_at_clip_layer=0,
+        vram_profile="fast",
+        source="project_default",
+    ),
+}
+
+
+MODEL_FAMILY_SPECS: Dict[str, ModelFamilySpec] = {
+    "sd15": ModelFamilySpec(
+        family="sd15",
+        model_type="sd15",
+        pipeline="StableDiffusionPipeline",
+        supports_single_file=True,
+        supports_lora=True,
+        supports_external_vae=True,
+        supports_negative_prompt=True,
+        supports_clip_skip=True,
+    ),
+    "sdxl": ModelFamilySpec(
+        family="sdxl",
+        model_type="sdxl",
+        pipeline="StableDiffusionXLPipeline",
+        supports_single_file=True,
+        supports_lora=True,
+        supports_external_vae=True,
+        supports_negative_prompt=True,
+        supports_clip_skip=True,
+    ),
+    "illustrious_sdxl": ModelFamilySpec(
+        family="illustrious_sdxl",
+        model_type="sdxl",
+        pipeline="StableDiffusionXLPipeline",
+        supports_single_file=True,
+        supports_lora=True,
+        supports_external_vae=True,
+        supports_negative_prompt=True,
+        supports_clip_skip=True,
+    ),
+    "pony_sdxl": ModelFamilySpec(
+        family="pony_sdxl",
+        model_type="sdxl",
+        pipeline="StableDiffusionXLPipeline",
+        supports_single_file=True,
+        supports_lora=True,
+        supports_external_vae=True,
+        supports_negative_prompt=True,
+        supports_clip_skip=True,
+    ),
+    "zimage_turbo": ModelFamilySpec(
+        family="zimage_turbo",
+        model_type="zimage",
+        pipeline="ZImagePipeline",
+        supports_single_file=False,
+        supports_lora=False,
+        supports_external_vae=False,
+        supports_negative_prompt=False,
+        supports_clip_skip=False,
+        supported=False,
+        unsupported_reason="ZImageTurbo requires a compatible Diffusers pipeline that is not enabled yet.",
+    ),
+}
+
+DEFAULT_WORKFLOW_BY_FAMILY: Dict[str, str] = {
+    "sd15": "sd15_default",
+    "sdxl": "sdxl_default",
+    "illustrious_sdxl": "illustrious_default",
+    "pony_sdxl": "pony_default",
+    "zimage_turbo": "zimage_turbo_default",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -178,22 +343,12 @@ class ConfigLoader:
 
     @staticmethod
     def resolve_torch_dtype(dtype_str: str) -> str:
-        """Resolve a config dtype string to its ``torch.dtype`` name.
-
-        Args:
-            dtype_str: One of ``"fp16"``, ``"bf16"``, ``"fp32"``.
-
-        Returns:
-            The corresponding torch dtype string (e.g. ``"torch.float16"``).
-
-        Raises:
-            ValueError: If ``dtype_str`` is not recognised.
-        """
-        dtype = TORCH_DTYPE_MAP.get(dtype_str)
+        _map = {"fp16": "torch.float16", "bf16": "torch.bfloat16", "fp32": "torch.float32"}
+        dtype = _map.get(dtype_str)
         if dtype is None:
             raise ValueError(
                 f"Unknown torch_dtype: {dtype_str!r}. "
-                f"Expected one of: {', '.join(TORCH_DTYPE_MAP)}"
+                f"Expected one of: {', '.join(_map)}"
             )
         return dtype
 
@@ -234,5 +389,28 @@ class ConfigLoader:
             return ConfigLoader.resolve_model_path(
                 settings, model_name=settings.default_model
             )
+
+        return None
+
+    @staticmethod
+    def get_family_spec(family: Optional[str]) -> Optional[ModelFamilySpec]:
+        """Return the capability spec for a family, if known."""
+        if not family:
+            return None
+        return MODEL_FAMILY_SPECS.get(family)
+
+    @staticmethod
+    def resolve_workflow_profile(
+        profile_name: Optional[str],
+        family: Optional[str] = None,
+    ) -> Optional[WorkflowProfile]:
+        """Resolve a workflow profile by explicit name or family default."""
+        if profile_name and profile_name in WORKFLOW_PROFILES:
+            return WORKFLOW_PROFILES[profile_name]
+
+        if family:
+            default_name = DEFAULT_WORKFLOW_BY_FAMILY.get(family)
+            if default_name and default_name in WORKFLOW_PROFILES:
+                return WORKFLOW_PROFILES[default_name]
 
         return None

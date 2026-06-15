@@ -1,19 +1,6 @@
-"""Command-line interface for v_imagen_generator.
-
-Usage::
-
-    python -m v_imagen_generator.cli ^
-        --config config.json ^
-        --prompt "a cat" ^
-        --steps 25
-
-All CLI flags override their corresponding JSON config values.
-"""
-
 from __future__ import annotations
 
 import argparse
-import asyncio
 import logging
 import sys
 from typing import Any, Dict, List, Optional
@@ -24,21 +11,17 @@ from v_imagen_generator.request import GenerateRequest, LoraRequest
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the argument parser with all supported flags."""
     parser = argparse.ArgumentParser(
         prog="v-imagen-generator",
         description="Generate images locally using Diffusers pipelines.",
     )
 
-    # --- Config ----------------------------------------------------------
     parser.add_argument(
         "--config",
         type=str,
         default=None,
         help="Path to JSON config file (required unless all args provided).",
     )
-
-    # --- Model -----------------------------------------------------------
     parser.add_argument(
         "--model",
         type=str,
@@ -64,8 +47,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Default model name when request does not specify one.",
     )
-
-    # --- Prompt ----------------------------------------------------------
     parser.add_argument(
         "--prompt",
         type=str,
@@ -78,8 +59,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Negative / undesired prompt.",
     )
-
-    # --- Image dimensions ------------------------------------------------
     parser.add_argument(
         "--width",
         type=int,
@@ -92,8 +71,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Output image height in pixels.",
     )
-
-    # --- Generation parameters -------------------------------------------
     parser.add_argument(
         "--steps",
         type=int,
@@ -119,8 +96,6 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["euler", "euler_a", "dpmpp_2m", "unipc"],
         help="Scheduler name.",
     )
-
-    # --- Output ----------------------------------------------------------
     parser.add_argument(
         "--output",
         type=str,
@@ -133,8 +108,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Prefix for output filenames.",
     )
-
-    # --- LoRA ------------------------------------------------------------
     parser.add_argument(
         "--lora-1",
         type=str,
@@ -159,8 +132,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Weight for second LoRA adapter.",
     )
-
-    # --- Optimisation ----------------------------------------------------
     parser.add_argument(
         "--vram-profile",
         type=str,
@@ -185,7 +156,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def parse_loras(args: argparse.Namespace) -> List[LoraRequest]:
-    """Build the LoRA request list from CLI flags."""
     loras: List[LoraRequest] = []
     for idx in (1, 2):
         path = getattr(args, f"lora_{idx}", None)
@@ -196,10 +166,8 @@ def parse_loras(args: argparse.Namespace) -> List[LoraRequest]:
 
 
 def build_cli_overrides(args: argparse.Namespace) -> Dict[str, Any]:
-    """Build a flat dict of CLI overrides for config merge."""
     overrides: Dict[str, Any] = {}
 
-    # Map CLI args to config keys
     config_map: Dict[str, str] = {
         "model": "default_model",
         "output": "output_directory",
@@ -212,7 +180,6 @@ def build_cli_overrides(args: argparse.Namespace) -> Dict[str, Any]:
         if val is not None:
             overrides[config_key] = val
 
-    # Direct config keys (same name)
     for key in ("width", "height", "steps", "seed"):
         val = getattr(args, key, None)
         if val is not None:
@@ -221,22 +188,32 @@ def build_cli_overrides(args: argparse.Namespace) -> Dict[str, Any]:
     return overrides
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
+def _print_progress(step: int, total_steps: int, percent: float, message: str) -> None:
+    bar_len = 30
+    filled = int(bar_len * percent / 100.0)
+    bar = "█" * filled + "░" * (bar_len - filled)
+    print(
+        f"\r   [{bar}] {percent:5.1f}%  {message}",
+        end="",
+        flush=True,
+    )
 
 
-async def async_main(args: argparse.Namespace) -> int:
-    """Async entry point for the CLI."""
-    # --- Config loading --------------------------------------------------
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.WARNING,
+        format="%(levelname)s: %(message)s",
+    )
+
     if args.config:
         cli_overrides = build_cli_overrides(args)
         settings = ConfigLoader.merge_json_cli(args.config, cli_overrides)
     else:
-        # Minimal inline config
         settings = ConfigLoader._from_dict(build_cli_overrides(args))
 
-    # --- Build request ---------------------------------------------------
     loras = parse_loras(args)
 
     request = GenerateRequest(
@@ -254,75 +231,36 @@ async def async_main(args: argparse.Namespace) -> int:
         output_dir=args.output,
         filename_prefix=args.filename_prefix or "image",
         vram_profile=args.vram_profile or "balanced",
+        tiny_vae=bool(args.use_tiny_vae),
+        model_type=args.model_type or "auto",
     )
 
-    # Handle tiny_vae and model_type via setattr (not on Request dataclass yet)
-    if args.use_tiny_vae is not None:
-        object.__setattr__(request, "tiny_vae", args.use_tiny_vae)
-    if args.model_type is not None:
-        object.__setattr__(request, "model_type", args.model_type)
-
-    # --- Create generator ------------------------------------------------
     generator = VImagenGenerator(settings)
 
-    # --- Run generation --------------------------------------------------
-    print(f"🎨 Generating image for prompt: {request.prompt!r}")
+    print(f"Generating image for prompt: {request.prompt!r}")
     print(f"   Model: {args.model or '(from config)'}")
     print(f"   Sampler: {request.sampler}, Schedule: {request.scheduler}")
     print(f"   Size: {request.width}x{request.height}")
     print()
 
     try:
-        result = await generator.generate_once(
+        result = generator.generate(
             request,
-            on_progress=lambda ev: _print_progress(ev),
+            on_progress=_print_progress,
         )
     except RuntimeError as exc:
-        print(f"\n❌ {exc}", file=sys.stderr)
-        return 1
+        print(f"\nERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
     except KeyboardInterrupt:
-        print("\n⏹  Interrupted by user")
-        return 130
+        print("\nInterrupted by user")
+        sys.exit(130)
 
-    # --- Print result ----------------------------------------------------
     print()
     for img in result.images:
-        print(f"✅ Saved: {img.path}")
-    print(f"⏱  Elapsed: {result.elapsed_seconds:.2f}s")
+        print(f"Saved: {img.path}")
+    print(f"Elapsed: {result.elapsed_seconds:.2f}s")
 
-    # Cleanup
-    await generator.unload_model()
-    return 0
-
-
-def _print_progress(ev) -> None:
-    """Print a single progress line."""
-    bar_len = 30
-    filled = int(bar_len * ev.percent / 100.0)
-    bar = "█" * filled + "░" * (bar_len - filled)
-    print(
-        f"\r   [{bar}] {ev.percent:5.1f}%  {ev.message}",
-        end="",
-        flush=True,
-    )
-
-
-def main() -> None:
-    """Synchronous entry point (used by ``python -m``)."""
-    parser = build_parser()
-    args = parser.parse_args()
-
-    logging.basicConfig(
-        level=logging.WARNING,
-        format="%(levelname)s: %(message)s",
-    )
-
-    try:
-        exit_code = asyncio.run(async_main(args))
-    except KeyboardInterrupt:
-        exit_code = 130
-
-    sys.exit(exit_code)
+    generator.unload_model()
 
 
 if __name__ == "__main__":
